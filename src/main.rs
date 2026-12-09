@@ -1,0 +1,688 @@
+//! Ouro — a personal voice assistant for Windows.
+//!
+//! Asleep, he only listens for two hand claps. Awake, he hears French,
+//! asks an AI what to do and does it on this PC: applications, documents,
+//! PowerPoint slideshows (on a finger snap if you like), your projects.
+//! Anything sensitive waits for your "oui". "Va dormir" puts him back to sleep.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod apps;
+mod brain;
+mod clap;
+mod config;
+mod ears;
+mod files;
+mod log;
+mod projects;
+mod tray;
+mod voice;
+mod words;
+
+use brain::{Action, Spoken, Turn};
+use ears::Hidden;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use tray::{Cmd, Look, Ui};
+
+pub enum Event {
+    Heard(String, Instant),
+    EarsStopped(String),
+    Clap(Instant),
+    DoubleClap(Instant),
+    Menu(Cmd),
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--install") => return install(),
+        Some("--uninstall") => return uninstall(),
+        Some("--check") => return check(),
+        Some("--find") => {
+            let cfg = config::load();
+            let q = args[2..].join(" ");
+            match args.get(1).map(String::as_str) {
+                Some("app") => match apps::find(&q) {
+                    Some(apps::Found::App(a)) => println!("{} ({})", a.name, a.id),
+                    Some(apps::Found::Command(c)) => println!("commande {c}"),
+                    None => println!("rien"),
+                },
+                Some("project") => match projects::find(&cfg.project_dirs, &q) {
+                    Some(p) => println!("{} -> {:?}", p.display(), projects::run_command(&p)),
+                    None => println!("rien"),
+                },
+                Some(kind) => {
+                    files::start_indexing();
+                    loop {
+                        match files::search(&q, kind == "slides") {
+                            files::Search::NotReady => std::thread::sleep(Duration::from_millis(100)),
+                            files::Search::None => break println!("rien"),
+                            files::Search::Found(v) => break v.iter().for_each(|p| println!("{}", p.display())),
+                        }
+                    }
+                }
+                None => {}
+            }
+            return;
+        }
+        Some("--say") => {
+            let cfg = config::load();
+            let v = voice::Voice::new(&cfg.voice, cfg.speaking_rate).expect("voix");
+            let _ = v.say(&args[1..].join(" "));
+            return;
+        }
+        _ => {}
+    }
+    if !single_instance() {
+        return;
+    }
+    log::line("démarrage d'Ouro");
+    let (tx, rx) = channel();
+    clap::spawn(tx.clone());
+    files::start_indexing();
+    std::thread::spawn(|| {
+        apps::catalogue();
+    });
+    let tx2 = tx.clone();
+    tray::run(tx, move |ui| {
+        std::thread::spawn(move || Ouro::new(rx, tx2, ui).run());
+    });
+}
+
+struct Pending {
+    actions: Vec<Action>,
+    since: Instant,
+    asked: u8,
+}
+
+struct Ouro {
+    cfg: config::Config,
+    rx: Receiver<Event>,
+    tx: Sender<Event>,
+    ui: EventLoopProxy<Ui>,
+    voice: Option<voice::Voice>,
+    ears: Option<ears::Ears>,
+    awake: bool,
+    history: Vec<Turn>,
+    pending: Option<Pending>,
+    armed: Option<PathBuf>,
+    quiet_until: Instant,
+    ear_failures: u32,
+}
+
+impl Ouro {
+    fn new(rx: Receiver<Event>, tx: Sender<Event>, ui: EventLoopProxy<Ui>) -> Self {
+        let cfg = config::load();
+        let voice = match voice::Voice::new(&cfg.voice, cfg.speaking_rate) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                log::line(&format!("voix indisponible : {e}"));
+                None
+            }
+        };
+        Self {
+            cfg,
+            rx,
+            tx,
+            ui,
+            voice,
+            ears: None,
+            awake: false,
+            history: Vec::new(),
+            pending: None,
+            armed: None,
+            quiet_until: Instant::now(),
+            ear_failures: 0,
+        }
+    }
+
+    fn show(&self, look: Look, tip: &str) {
+        let _ = self.ui.send_event(Ui::Show(look, tip.to_string()));
+    }
+
+    fn idle_look(&self) {
+        if self.awake {
+            self.show(Look::Listening, "je vous écoute");
+        } else {
+            self.show(Look::Dormant, "en veille (tapez deux fois dans les mains)");
+        }
+    }
+
+    /// Speak with the ears shut, so Ouro never answers his own voice.
+    fn say(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        log::line(&format!("Ouro : {text}"));
+        let listening = self.ears.as_ref().map(|e| e.running()).unwrap_or(false);
+        if let Some(e) = self.ears.as_mut() {
+            e.stop();
+        }
+        self.show(Look::Speaking, "parle");
+        if let Some(v) = &self.voice {
+            if let Err(e) = v.say(text) {
+                log::line(&format!("voix : {e}"));
+            }
+        }
+        self.quiet_until = Instant::now() + Duration::from_millis(400);
+        if listening && self.awake {
+            self.listen();
+        }
+        self.idle_look();
+    }
+
+    fn listen(&mut self) {
+        if self.ears.is_none() {
+            match ears::Ears::new(self.tx.clone()) {
+                Ok(e) => self.ears = Some(e),
+                Err(e) => {
+                    log::line(&format!("oreilles : {e}"));
+                    return;
+                }
+            }
+        }
+        if let Some(e) = self.ears.as_mut() {
+            if let Err(err) = e.start() {
+                log::line(&format!("écoute impossible : {err}"));
+            }
+        }
+    }
+
+    fn run(mut self) {
+        self.idle_look();
+        log::line(&format!(
+            "prêt — voix {}, cerveau {}",
+            self.voice.as_ref().map(|v| v.name()).unwrap_or_default(),
+            self.cfg.brain
+        ));
+        while let Ok(ev) = self.rx.recv() {
+            match ev {
+                Event::DoubleClap(t) if t > self.quiet_until && !self.awake => self.wake(),
+                Event::Clap(t) if t > self.quiet_until && self.awake => {
+                    if let Some(p) = self.armed.take() {
+                        log::line(&format!("claquement : diaporama {}", p.display()));
+                        if let Err(e) = files::slideshow(&p) {
+                            self.say(&format!("Je n'arrive pas à lancer le diaporama. {e}"));
+                        }
+                        self.idle_look();
+                    }
+                }
+                Event::Heard(text, t) if self.awake && t > self.quiet_until => {
+                    log::line(&format!("entendu : {text}"));
+                    self.handle(&text);
+                }
+                Event::EarsStopped(why) => {
+                    if let Some(e) = self.ears.as_mut() {
+                        e.mark_stopped();
+                    }
+                    if self.awake {
+                        self.ear_failures += 1;
+                        log::line(&format!("écoute interrompue ({why}), reprise"));
+                        if self.ear_failures > 5 {
+                            self.ear_failures = 0;
+                            self.say("Je n'arrive plus à vous entendre. Vérifiez votre connexion internet ou votre micro.");
+                        }
+                        std::thread::sleep(Duration::from_millis(800));
+                        self.listen();
+                    }
+                }
+                Event::Menu(Cmd::Wake) => {
+                    if !self.awake {
+                        self.wake()
+                    }
+                }
+                Event::Menu(Cmd::Sleep) => {
+                    if self.awake {
+                        self.sleep()
+                    }
+                }
+                Event::Menu(Cmd::Config) => {
+                    let _ = Command::new("notepad.exe").arg(config::path()).spawn();
+                }
+                Event::Menu(Cmd::Log) => {
+                    let _ = Command::new("notepad.exe").arg(config::home().join("ouro.log")).spawn();
+                }
+                Event::Menu(Cmd::Quit) => {
+                    if let Some(e) = self.ears.as_mut() {
+                        e.stop();
+                    }
+                    log::line("arrêt d'Ouro");
+                    let _ = self.ui.send_event(Ui::Quit);
+                    std::thread::sleep(Duration::from_millis(200));
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn wake(&mut self) {
+        log::line("réveil");
+        self.cfg = config::load();
+        if !ears::online_speech_allowed() {
+            self.show(Look::Problem, "reconnaissance vocale en ligne désactivée");
+            self.say(
+                "Pour vous comprendre, j'ai besoin de la reconnaissance vocale en ligne de Windows. \
+                 Je vous ouvre le réglage : activez-la, puis tapez de nouveau deux fois dans vos mains.",
+            );
+            let _ = apps::open_target("ms-settings:privacy-speech");
+            self.idle_look();
+            return;
+        }
+        self.awake = true;
+        self.ear_failures = 0;
+        self.listen();
+        if self.ears.as_ref().map(|e| e.running()).unwrap_or(false) {
+            let hello = ["Oui, monsieur ?", "Je vous écoute, monsieur.", "Ouro à votre service."];
+            self.say(hello[rand::random::<usize>() % hello.len()]);
+        } else {
+            self.awake = false;
+            self.show(Look::Problem, "micro ou reconnaissance vocale indisponible");
+            self.say("Je n'arrive pas à démarrer l'écoute. Vérifiez votre micro et votre connexion internet.");
+        }
+    }
+
+    fn sleep(&mut self) {
+        log::line("veille");
+        self.pending = None;
+        self.armed = None;
+        self.say("Je me mets en veille. À plus tard, monsieur.");
+        self.awake = false;
+        if let Some(e) = self.ears.as_mut() {
+            e.stop();
+        }
+        self.history.clear();
+        self.idle_look();
+    }
+
+    fn handle(&mut self, heard: &str) {
+        let text = words::strip_name(heard);
+        if words::is_noise(&text) {
+            return;
+        }
+        // An answer to "Je le fais ?"
+        if let Some(mut p) = self.pending.take() {
+            if p.since.elapsed() < Duration::from_secs(60) {
+                if words::is_yes(&text) {
+                    for a in p.actions {
+                        self.execute(a);
+                    }
+                    return;
+                }
+                if words::is_no(&text) {
+                    self.say("Très bien, je ne fais rien.");
+                    return;
+                }
+                if p.asked < 1 {
+                    p.asked += 1;
+                    self.pending = Some(p);
+                    self.say("Oui ou non ?");
+                    return;
+                }
+            }
+            // Otherwise the question lapses and this is a new request.
+        }
+        if words::is_hush(&text) {
+            return;
+        }
+        if words::is_sleep(&text) {
+            return self.sleep();
+        }
+        let names: Vec<String> = self.cfg.providers.keys().cloned().collect();
+        if let Some(b) = words::brain_switch(&text, &names) {
+            return self.set_brain(&b);
+        }
+        self.think(&text);
+    }
+
+    fn set_brain(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        if name != "claude" && !self.cfg.providers.contains_key(&name) {
+            return self.say(&format!("Je ne connais pas d'IA nommée {name}."));
+        }
+        self.cfg.brain = name.clone();
+        let _ = config::save(&self.cfg);
+        let shown = if name == "claude" { "Claude".to_string() } else { name };
+        self.say(&format!("C'est noté, j'utilise maintenant {shown}."));
+    }
+
+    fn think(&mut self, text: &str) {
+        self.show(Look::Thinking, "réfléchit");
+        let cfg = self.cfg.clone();
+        let projects: Vec<String> = projects::list(&cfg.project_dirs).iter().map(|p| projects::name(p)).collect();
+        let history: Vec<Turn> = self.history.iter().map(|t| Turn { user: t.user.clone(), ouro: t.ouro.clone() }).collect();
+        let asked = text.to_string();
+        let (done_tx, done_rx) = channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(brain::ask(&cfg, &projects, &history, &asked));
+        });
+        let result = match done_rx.recv_timeout(Duration::from_millis(3500)) {
+            Ok(r) => r,
+            Err(_) => {
+                self.say("Un instant.");
+                self.show(Look::Thinking, "réfléchit");
+                done_rx.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("le cerveau s'est arrêté")))
+            }
+        };
+        match result {
+            Ok(reply) => {
+                log::line(&format!("actions : {:?}", reply.actions));
+                self.history.push(Turn { user: text.to_string(), ouro: reply.say.clone() });
+                if self.history.len() > 6 {
+                    self.history.remove(0);
+                }
+                self.say(&reply.say);
+                let (sensitive, now): (Vec<Action>, Vec<Action>) =
+                    reply.actions.into_iter().partition(|a| self.confirm_text(a).is_some());
+                for a in now {
+                    self.execute(a);
+                }
+                if !sensitive.is_empty() {
+                    let what: Vec<String> = sensitive.iter().filter_map(|a| self.confirm_text(a)).collect();
+                    self.pending = Some(Pending { actions: sensitive, since: Instant::now(), asked: 0 });
+                    self.say(&format!("Monsieur, je dois {}. Je le fais ?", what.join(", puis ")));
+                }
+            }
+            Err(e) => {
+                log::line(&format!("erreur : {e:#}"));
+                match e.downcast_ref::<Spoken>() {
+                    Some(s) => {
+                        let s = s.0.clone();
+                        self.say(&s)
+                    }
+                    None => self.say("Désolé, quelque chose n'a pas marché. Le détail est dans le journal."),
+                }
+            }
+        }
+        self.idle_look();
+    }
+
+    /// What to ask before doing a sensitive action; None if it needs no "oui".
+    fn confirm_text(&self, a: &Action) -> Option<String> {
+        match a {
+            Action::RunProject { name } => {
+                let p = projects::find(&self.cfg.project_dirs, name);
+                let n = p.as_deref().map(projects::name).unwrap_or_else(|| name.clone());
+                match p.as_deref().and_then(projects::run_command) {
+                    Some(cmd) => Some(format!("lancer le projet {n} avec {cmd}")),
+                    None => Some(format!("lancer le projet {n}")),
+                }
+            }
+            Action::RunCommand { description, .. } => Some(if description.trim().is_empty() {
+                "exécuter une commande sur votre PC".into()
+            } else {
+                description.trim().trim_end_matches('.').to_lowercase()
+            }),
+            Action::Lock => Some("verrouiller l'ordinateur".into()),
+            Action::Shutdown => Some("éteindre l'ordinateur".into()),
+            Action::Restart => Some("redémarrer l'ordinateur".into()),
+            _ => None,
+        }
+    }
+
+    fn execute(&mut self, a: Action) {
+        log::line(&format!("exécute : {a:?}"));
+        let note: Option<String> = match a {
+            Action::OpenApp { name } => match apps::find(&name) {
+                Some(f) => apps::open(&f).err().map(|e| format!("{name} ne s'ouvre pas : {e}")),
+                None => match projects::find(&self.cfg.project_dirs, &name) {
+                    Some(p) => projects::open_folder(&p).err().map(|e| e.to_string()),
+                    None => Some(format!("Je ne trouve pas d'application nommée {name}.")),
+                },
+            },
+            Action::OpenUrl { url } => {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    apps::open_target(&url).err().map(|e| e.to_string())
+                } else {
+                    Some("Cette adresse ne me paraît pas valide.".into())
+                }
+            }
+            Action::SearchWeb { query } => {
+                apps::open_target(&format!("https://www.google.com/search?q={}", url_encode(&query)))
+                    .err()
+                    .map(|e| e.to_string())
+            }
+            Action::OpenFile { query } => match files::search(&query, false) {
+                files::Search::NotReady => Some(NOT_READY.into()),
+                files::Search::None => Some(format!("Je ne trouve aucun fichier qui corresponde à {query}.")),
+                files::Search::Found(v) => match apps::open_target(&v[0].to_string_lossy()) {
+                    Ok(()) => Some(format!("J'ai ouvert {}.", files::spoken_name(&v[0]))),
+                    Err(e) => Some(e.to_string()),
+                },
+            },
+            Action::Slideshow { query, on_snap } => match files::search(&query, true) {
+                files::Search::NotReady => Some(NOT_READY.into()),
+                files::Search::None => Some(format!("Je ne trouve aucune présentation qui corresponde à {query}.")),
+                files::Search::Found(v) => {
+                    let p = v[0].clone();
+                    let n = files::spoken_name(&p);
+                    if on_snap {
+                        self.armed = Some(p);
+                        Some(format!("{n} est prêt. Claquez des doigts quand vous voulez."))
+                    } else {
+                        match files::slideshow(&p) {
+                            Ok(()) => Some(format!("Je lance {n}.")),
+                            Err(e) => Some(format!("Je n'arrive pas à lancer le diaporama. {e}")),
+                        }
+                    }
+                }
+            },
+            Action::OpenProject { name, editor } => match projects::find(&self.cfg.project_dirs, &name) {
+                Some(p) => {
+                    let r = if editor { projects::open_in_editor(&p) } else { projects::open_folder(&p) };
+                    r.err().map(|e| e.to_string())
+                }
+                None => Some(format!("Je ne trouve pas de projet nommé {name}.")),
+            },
+            Action::RunProject { name } => match projects::find(&self.cfg.project_dirs, &name) {
+                Some(p) => match projects::run_command(&p) {
+                    Some(cmd) => match projects::run(&p, &cmd) {
+                        Ok(()) => Some(format!("{} est lancé.", projects::name(&p))),
+                        Err(e) => Some(e.to_string()),
+                    },
+                    None => {
+                        let _ = projects::open_folder(&p);
+                        Some(format!(
+                            "Je ne sais pas comment lancer {}, je vous ouvre son dossier.",
+                            projects::name(&p)
+                        ))
+                    }
+                },
+                None => Some(format!("Je ne trouve pas de projet nommé {name}.")),
+            },
+            Action::RunCommand { command, .. } => Command::new("cmd")
+                .args(["/C", "start", "Ouro", "powershell", "-NoExit", "-Command", &command])
+                .creation_flags_hidden()
+                .spawn()
+                .err()
+                .map(|e| e.to_string()),
+            Action::Lock => Command::new("rundll32.exe")
+                .args(["user32.dll,LockWorkStation"])
+                .spawn()
+                .err()
+                .map(|e| e.to_string()),
+            Action::Shutdown => shutdown("/s"),
+            Action::Restart => shutdown("/r"),
+            Action::Sleep => {
+                self.sleep();
+                None
+            }
+            Action::SetBrain { name } => {
+                self.set_brain(&name);
+                None
+            }
+            Action::Unknown => None,
+        };
+        if let Some(n) = note {
+            self.say(&n);
+        }
+    }
+}
+
+const NOT_READY: &str = "Je parcours encore vos disques, redemandez-moi dans une minute.";
+
+fn shutdown(flag: &str) -> Option<String> {
+    Command::new("shutdown")
+        .args([flag, "/t", "30"])
+        .creation_flags_hidden()
+        .spawn()
+        .err()
+        .map(|e| e.to_string())
+        .or_else(|| Some("C'est fait dans trente secondes.".into()))
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn single_instance() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        let h = CreateMutexW(None, true, w!("Local\\OuroAssistant"));
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        std::mem::forget(h);
+        !exists
+    }
+}
+
+/// `ouro --check`: what works on this PC and what is missing.
+fn check() {
+    let cfg = config::load();
+    println!("Configuration : {}", config::path().display());
+    match voice::Voice::new(&cfg.voice, cfg.speaking_rate) {
+        Ok(v) => println!("[ok] voix : {}", v.name()),
+        Err(e) => println!("[!!] voix : {e}"),
+    }
+    if ears::online_speech_allowed() {
+        let (tx, _rx) = channel();
+        match ears::Ears::new(tx) {
+            Ok(_) => println!("[ok] reconnaissance vocale française prête"),
+            Err(e) => println!("[!!] reconnaissance vocale : {e}"),
+        }
+    } else {
+        println!("[!!] reconnaissance vocale en ligne désactivée : Paramètres > Confidentialité > Voix");
+    }
+    {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        match cpal::default_host().default_input_device() {
+            Some(d) => println!("[ok] micro : {}", d.description().map(|x| x.to_string()).unwrap_or_default()),
+            None => println!("[!!] aucun micro"),
+        }
+    }
+    if cfg.provider().is_none() {
+        let out = Command::new(brain_claude_exe()).args(["auth", "status"]).creation_flags_hidden().output();
+        match out {
+            Ok(o) if String::from_utf8_lossy(&o.stdout).contains("\"loggedIn\": true") => {
+                println!("[ok] cerveau : Claude (connecté)")
+            }
+            Ok(_) => println!("[!!] cerveau : Claude n'est pas connecté — tapez `claude` puis /login"),
+            Err(e) => println!("[!!] cerveau : Claude Code introuvable ({e})"),
+        }
+    } else {
+        let (n, p) = cfg.provider().unwrap();
+        println!(
+            "[{}] cerveau : {n} ({})",
+            if p.api_key.is_empty() { "!!" } else { "ok" },
+            if p.api_key.is_empty() { "clé d'API manquante" } else { "clé renseignée" }
+        );
+    }
+    println!("[ok] {} applications au menu Démarrer", apps::catalogue().len());
+    println!("[ok] {} projets dans {:?}", projects::list(&cfg.project_dirs).len(), cfg.project_dirs);
+    let t = Instant::now();
+    files::start_indexing();
+    loop {
+        if !matches!(files::search("x", false), files::Search::NotReady) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("[ok] index des documents prêt en {} s", t.elapsed().as_secs());
+}
+
+fn brain_claude_exe() -> PathBuf {
+    let p = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join(".local\\bin\\claude.exe");
+    if p.exists() {
+        p
+    } else {
+        PathBuf::from("claude")
+    }
+}
+
+fn install_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("Programs").join("Ouro")
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Copy Ouro to %LOCALAPPDATA%\Programs\Ouro, start it with Windows, add it
+/// to the Start menu, and launch it.
+fn install() {
+    let me = std::env::current_exe().expect("chemin d'Ouro");
+    let dir = install_dir();
+    let target = dir.join("ouro.exe");
+    let _ = std::fs::create_dir_all(&dir);
+    // Stop a running copy so it can be replaced.
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "ouro.exe", "/FI", &format!("PID ne {}", std::process::id())])
+        .creation_flags_hidden()
+        .output();
+    std::thread::sleep(Duration::from_millis(800));
+    if me != target {
+        if let Err(e) = std::fs::copy(&me, &target) {
+            eprintln!("copie impossible vers {} : {e}", target.display());
+            std::process::exit(1);
+        }
+    }
+    let quoted = format!("\"{}\"", target.display());
+    let ok = Command::new("reg")
+        .args(["add", RUN_KEY, "/v", "Ouro", "/t", "REG_SZ", "/d", &quoted, "/f"])
+        .creation_flags_hidden()
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let ps = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs')+'\\Ouro.lnk'); \
+         $s.TargetPath='{}'; $s.Description='Ouro, assistant vocal'; $s.Save()",
+        target.display()
+    );
+    let _ = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).creation_flags_hidden().status();
+    let _ = Command::new(&target).spawn();
+    println!("Ouro installé dans {}", target.display());
+    println!("Démarrage avec Windows : {}", if ok { "oui" } else { "échec" });
+    println!("Configuration : {}", config::path().display());
+}
+
+fn uninstall() {
+    let _ = Command::new("reg").args(["delete", RUN_KEY, "/v", "Ouro", "/f"]).creation_flags_hidden().status();
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Remove-Item ([Environment]::GetFolderPath('Programs')+'\\Ouro.lnk') -ErrorAction SilentlyContinue"])
+        .creation_flags_hidden()
+        .status();
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "ouro.exe", "/FI", &format!("PID ne {}", std::process::id())])
+        .creation_flags_hidden()
+        .output();
+    println!("Ouro ne démarre plus avec Windows. Le programme reste dans {}", install_dir().display());
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn search_urls_are_encoded() {
+        assert_eq!(super::url_encode("météo Paris"), "m%C3%A9t%C3%A9o+Paris");
+    }
+}
