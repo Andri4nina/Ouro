@@ -2,35 +2,55 @@
 //! list of actions. Ouro carries the actions out himself, on this PC — the AI
 //! never touches the machine directly.
 //!
-//! Brains: your Claude subscription through the `claude` command (Claude
-//! Code), or any OpenAI-compatible API whose key you put in config.toml.
+//! Brains: any OpenAI-compatible API whose key you put in config.toml —
+//! Groq (free) by default.
 
 use crate::config::Config;
 use crate::ears::Hidden;
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
-use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    OpenApp { name: String },
-    OpenUrl { url: String },
-    SearchWeb { query: String },
-    OpenFile { query: String },
-    Slideshow { query: String, #[serde(default)] on_snap: bool },
-    OpenProject { name: String, #[serde(default)] editor: bool },
-    RunProject { name: String },
-    RunCommand { command: String, #[serde(default)] description: String },
+    OpenApp {
+        name: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    SearchWeb {
+        query: String,
+    },
+    OpenFile {
+        query: String,
+    },
+    Slideshow {
+        query: String,
+        #[serde(default)]
+        on_snap: bool,
+    },
+    OpenProject {
+        name: String,
+        #[serde(default)]
+        editor: bool,
+    },
+    RunProject {
+        name: String,
+    },
+    RunCommand {
+        command: String,
+        #[serde(default)]
+        description: String,
+    },
     Lock,
     Shutdown,
     Restart,
     Sleep,
-    SetBrain { name: String },
+    SetBrain {
+        name: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -77,7 +97,7 @@ et Ouro exécute les actions. Actions possibles :
 - {{"type":"run_command","command":"commande PowerShell","description":"ce qu'elle fait, en français"}}
 - {{"type":"lock"}}, {{"type":"shutdown"}}, {{"type":"restart"}}
 - {{"type":"sleep"}}  quand l'utilisateur te dit d'aller dormir
-- {{"type":"set_brain","name":"claude|openai|mistral|..."}}
+- {{"type":"set_brain","name":"groq|gemini|openrouter|mistral|ollama|..."}}
 
 Règles :
 - Si la demande correspond à une action, mets-la dans "actions" et annonce-la
@@ -91,7 +111,11 @@ Règles :
 
 Date et heure : {now}.
 Projets de l'utilisateur : {projects}."#,
-        projects = if projects.is_empty() { "aucun".into() } else { projects.join(", ") }
+        projects = if projects.is_empty() {
+            "aucun".into()
+        } else {
+            projects.join(", ")
+        }
     )
 }
 
@@ -118,16 +142,22 @@ pub fn parse(text: &str) -> Reply {
             }
         }
     }
-    Reply { say: t.to_string(), actions: vec![] }
+    Reply {
+        say: t.to_string(),
+        actions: vec![],
+    }
 }
 
 pub fn ask(cfg: &Config, projects: &[String], history: &[Turn], text: &str) -> Result<Reply> {
     let system = system_prompt(projects);
     let prompt = user_prompt(history, text);
-    let raw = match cfg.provider() {
-        Some((name, p)) => ask_openai_compatible(name, &p.base_url, &p.model, &p.api_key, &system, &prompt)?,
-        None => ask_claude(&cfg.claude_model, &system, &prompt)?,
-    };
+    let (name, p) = cfg.provider().ok_or_else(|| {
+        anyhow!(Spoken(format!(
+            "Je ne connais pas l'IA {}. Vérifiez la configuration.",
+            cfg.brain
+        )))
+    })?;
+    let raw = ask_openai_compatible(name, &p.base_url, &p.model, &p.api_key, &system, &prompt)?;
     Ok(parse(&raw))
 }
 
@@ -141,103 +171,21 @@ impl std::fmt::Display for Spoken {
 }
 impl std::error::Error for Spoken {}
 
-fn claude_exe() -> PathBuf {
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        let p = PathBuf::from(home).join(".local").join("bin").join("claude.exe");
-        if p.exists() {
-            return p;
-        }
-    }
-    PathBuf::from("claude")
-}
-
-/// `--bare` starts in ~2 s instead of ~15; if it refuses the login, fall back.
-static BARE_OK: AtomicBool = AtomicBool::new(true);
-
-fn ask_claude(model: &str, system: &str, prompt: &str) -> Result<String> {
-    let sys_file = crate::config::home().join("prompt.txt");
-    std::fs::write(&sys_file, system)?;
-    let bare = BARE_OK.load(Ordering::Relaxed);
-    match run_claude(model, &sys_file, prompt, bare) {
-        Err(e) if bare && e.to_string().contains("pas connecté") => {
-            let r = run_claude(model, &sys_file, prompt, false);
-            if r.is_ok() {
-                BARE_OK.store(false, Ordering::Relaxed);
-                crate::log::line("claude --bare refuse la connexion : mode normal");
-            }
-            r
-        }
-        r => r,
-    }
-}
-
-fn run_claude(model: &str, sys_file: &PathBuf, prompt: &str, bare: bool) -> Result<String> {
-    let mut cmd = Command::new(claude_exe());
-    if bare {
-        cmd.arg("--bare");
-    }
-    cmd.args(["-p", "--tools", "", "--no-session-persistence", "--output-format", "text", "--model", model])
-        .arg("--system-prompt-file")
-        .arg(sys_file)
-        .current_dir(crate::config::home())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags_hidden();
-    let mut child = cmd.spawn().map_err(|e| {
-        anyhow!(Spoken(format!(
-            "Je ne trouve pas Claude Code sur ce PC. Installez-le, ou choisissez une autre IA. ({e})"
-        )))
-    })?;
-    child.stdin.take().unwrap().write_all(prompt.as_bytes())?;
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        let mut e = String::new();
-        let _ = err.read_to_string(&mut e);
-        (s, e)
-    });
-    let t = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            break;
-        }
-        if t.elapsed() > Duration::from_secs(120) {
-            let _ = child.kill();
-            bail!(Spoken("Claude ne répond pas. Réessayez dans un instant.".into()));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let status = child.wait()?;
-    let (stdout, stderr) = reader.join().unwrap_or_default();
-    let both = format!("{stdout}\n{stderr}");
-    if both.contains("Not logged in") || both.contains("/login") {
-        bail!(Spoken(
-            "Je ne suis pas connecté à votre compte Claude, monsieur. Ouvrez un terminal, tapez claude, puis slash login."
-                .into()
-        ));
-    }
-    if !status.success() || stdout.trim().is_empty() {
-        let detail: String = both.trim().chars().take(300).collect();
-        crate::log::line(&format!("claude a échoué : {detail}"));
-        if both.to_lowercase().contains("usage limit") || both.to_lowercase().contains("rate limit") {
-            bail!(Spoken("Votre limite d'utilisation de Claude est atteinte pour le moment.".into()));
-        }
-        bail!(Spoken("Claude n'a pas pu répondre. Le détail est dans le journal.".into()));
-    }
-    Ok(stdout)
-}
-
-fn ask_openai_compatible(name: &str, base: &str, model: &str, key: &str, system: &str, prompt: &str) -> Result<String> {
+fn ask_openai_compatible(
+    name: &str,
+    base: &str,
+    model: &str,
+    key: &str,
+    system: &str,
+    prompt: &str,
+) -> Result<String> {
     if key.is_empty() && !base.contains("localhost") && !base.contains("127.0.0.1") {
         bail!(Spoken(format!(
             "Il me manque la clé d'API pour {name}. Ajoutez-la dans le fichier de configuration d'Ouro."
         )));
     }
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "temperature": 0.3,
         "messages": [
@@ -245,13 +193,21 @@ fn ask_openai_compatible(name: &str, base: &str, model: &str, key: &str, system:
             {"role": "user", "content": prompt}
         ]
     });
+    // Groq and OpenAI can be held to valid JSON.
+    if base.contains("groq.com") || base.contains("api.openai.com") {
+        body["response_format"] = serde_json::json!({"type": "json_object"});
+    }
     let mut req = ureq::post(&url).timeout(Duration::from_secs(90));
     if !key.is_empty() {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
     let resp = req.send_json(body).map_err(|e| match e {
-        ureq::Error::Status(401 | 403, _) => anyhow!(Spoken(format!("{name} refuse la clé d'API. Vérifiez-la dans la configuration."))),
-        ureq::Error::Status(429, _) => anyhow!(Spoken(format!("{name} indique une limite atteinte. Réessayez plus tard."))),
+        ureq::Error::Status(401 | 403, _) => anyhow!(Spoken(format!(
+            "{name} refuse la clé d'API. Vérifiez-la dans la configuration."
+        ))),
+        ureq::Error::Status(429, _) => anyhow!(Spoken(format!(
+            "{name} indique une limite atteinte. Réessayez plus tard."
+        ))),
         other => {
             crate::log::line(&format!("{name} : {other}"));
             anyhow!(Spoken(format!("Je n'arrive pas à joindre {name}.")))
@@ -272,7 +228,12 @@ mod tests {
     fn reads_actions_even_inside_a_code_fence() {
         let r = parse("```json\n{\"say\":\"J'ouvre Chrome.\",\"actions\":[{\"type\":\"open_app\",\"name\":\"Chrome\"}]}\n```");
         assert_eq!(r.say, "J'ouvre Chrome.");
-        assert_eq!(r.actions, vec![Action::OpenApp { name: "Chrome".into() }]);
+        assert_eq!(
+            r.actions,
+            vec![Action::OpenApp {
+                name: "Chrome".into()
+            }]
+        );
     }
 
     #[test]
@@ -284,11 +245,19 @@ mod tests {
 
     #[test]
     fn unknown_actions_do_not_break_the_reply() {
-        let r = parse(r#"{"say":"ok","actions":[{"type":"fly"},{"type":"lock"},{"type":"slideshow","query":"bilan","on_snap":true}]}"#);
-        assert_eq!(r.actions, vec![
-            Action::Unknown,
-            Action::Lock,
-            Action::Slideshow { query: "bilan".into(), on_snap: true }
-        ]);
+        let r = parse(
+            r#"{"say":"ok","actions":[{"type":"fly"},{"type":"lock"},{"type":"slideshow","query":"bilan","on_snap":true}]}"#,
+        );
+        assert_eq!(
+            r.actions,
+            vec![
+                Action::Unknown,
+                Action::Lock,
+                Action::Slideshow {
+                    query: "bilan".into(),
+                    on_snap: true
+                }
+            ]
+        );
     }
 }

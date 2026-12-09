@@ -23,15 +23,26 @@ pub fn list(dirs: &[String]) -> Vec<PathBuf> {
 }
 
 pub fn name(p: &Path) -> String {
-    p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+    p.file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// The project whose name best matches what was said.
 pub fn find(dirs: &[String], spoken: &str) -> Option<PathBuf> {
     let want = fold(spoken.trim());
-    let want = want.strip_prefix("le projet ").or(want.strip_prefix("projet ")).unwrap_or(&want).to_string();
+    let want = want
+        .strip_prefix("le projet ")
+        .or(want.strip_prefix("projet "))
+        .unwrap_or(&want)
+        .to_string();
     let ws = words(&want);
-    let flat = |s: &str| fold(s).chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let flat = |s: &str| {
+        fold(s)
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
     let want_flat = flat(&want);
     list(dirs)
         .into_iter()
@@ -68,10 +79,14 @@ pub fn run_command(dir: &Path) -> Option<String> {
         .collect();
     let rank = |p: &PathBuf| {
         let n = fold(&name(p));
-        ["ui", "web", "front", "client", "app", "site"].iter().position(|k| n.contains(k)).unwrap_or(99)
+        ["ui", "web", "front", "client", "app", "site"]
+            .iter()
+            .position(|k| n.contains(k))
+            .unwrap_or(99)
     };
     subs.sort_by_key(rank);
-    subs.iter().find_map(|s| run_here(s).map(|c| format!("cd \"{}\" && {c}", name(s))))
+    subs.iter()
+        .find_map(|s| run_here(s).map(|c| format!("cd \"{}\" && {c}", name(s))))
 }
 
 fn run_here(dir: &Path) -> Option<String> {
@@ -82,8 +97,16 @@ fn run_here(dir: &Path) -> Option<String> {
         let scripts = json.get("scripts");
         for s in ["dev", "start", "serve", "preview"] {
             if scripts.and_then(|x| x.get(s)).is_some() {
-                let run = if s == "start" { "npm start".to_string() } else { format!("npm run {s}") };
-                return Some(if dir.join("node_modules").exists() { run } else { format!("npm install && {run}") });
+                let run = if s == "start" {
+                    "npm start".to_string()
+                } else {
+                    format!("npm run {s}")
+                };
+                return Some(if dir.join("node_modules").exists() {
+                    run
+                } else {
+                    format!("npm install && {run}")
+                });
             }
         }
     }
@@ -110,7 +133,11 @@ pub fn open_folder(dir: &Path) -> std::io::Result<()> {
 }
 
 pub fn open_in_editor(dir: &Path) -> std::io::Result<()> {
-    Command::new("cmd").args(["/C", "code", "."]).current_dir(dir).creation_flags_hidden().spawn()?;
+    Command::new("cmd")
+        .args(["/C", "code", "."])
+        .current_dir(dir)
+        .creation_flags_hidden()
+        .spawn()?;
     Ok(())
 }
 
@@ -134,7 +161,10 @@ mod tests {
         let d = std::env::temp_dir().join(format!("ouro-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
-        assert_eq!(run_command(&d).as_deref(), Some("npm install && npm run dev"));
+        assert_eq!(
+            run_command(&d).as_deref(),
+            Some("npm install && npm run dev")
+        );
         std::fs::create_dir_all(d.join("node_modules")).unwrap();
         assert_eq!(run_command(&d).as_deref(), Some("npm run dev"));
         std::fs::remove_dir_all(&d).unwrap();
@@ -143,8 +173,15 @@ mod tests {
         std::fs::create_dir_all(m.join("api")).unwrap();
         std::fs::create_dir_all(m.join("smkw-ui").join("node_modules")).unwrap();
         std::fs::write(m.join("api").join("main.py"), "").unwrap();
-        std::fs::write(m.join("smkw-ui").join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
-        assert_eq!(run_command(&m).as_deref(), Some("cd \"smkw-ui\" && npm run dev"));
+        std::fs::write(
+            m.join("smkw-ui").join("package.json"),
+            r#"{"scripts":{"dev":"vite"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_command(&m).as_deref(),
+            Some("cd \"smkw-ui\" && npm run dev")
+        );
         std::fs::remove_dir_all(&m).unwrap();
     }
 
@@ -155,8 +192,14 @@ mod tests {
             std::fs::create_dir_all(root.join(n)).unwrap();
         }
         let dirs = vec![root.to_string_lossy().to_string()];
-        assert_eq!(name(&find(&dirs, "le projet portfolio").unwrap()), "Portfolio");
-        assert_eq!(name(&find(&dirs, "mario kart").unwrap()), "super mario kart web");
+        assert_eq!(
+            name(&find(&dirs, "le projet portfolio").unwrap()),
+            "Portfolio"
+        );
+        assert_eq!(
+            name(&find(&dirs, "mario kart").unwrap()),
+            "super mario kart web"
+        );
         assert!(find(&dirs, "zelda").is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }

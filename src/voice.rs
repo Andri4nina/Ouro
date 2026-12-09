@@ -59,23 +59,26 @@ impl Voice {
         if text.is_empty() {
             return Ok(());
         }
-        let stream = self.synth.SynthesizeTextToStreamAsync(&HSTRING::from(text.as_str()))?.join()?;
+        let stream = self
+            .synth
+            .SynthesizeTextToStreamAsync(&HSTRING::from(text.as_str()))?
+            .join()?;
         let content_type = stream.ContentType()?;
         let source = MediaSource::CreateFromStream(&stream, &content_type)?;
         let (tx, rx) = mpsc::channel::<()>();
         let tx2 = tx.clone();
-        let ended = self.player.MediaEnded(&windows::Foundation::TypedEventHandler::new(
-            move |_, _| {
+        let ended = self
+            .player
+            .MediaEnded(&windows::Foundation::TypedEventHandler::new(move |_, _| {
                 let _ = tx.send(());
                 Ok(())
-            },
-        ))?;
-        let failed = self.player.MediaFailed(&windows::Foundation::TypedEventHandler::new(
-            move |_, _| {
+            }))?;
+        let failed = self
+            .player
+            .MediaFailed(&windows::Foundation::TypedEventHandler::new(move |_, _| {
                 let _ = tx2.send(());
                 Ok(())
-            },
-        ))?;
+            }))?;
         self.player.SetSource(&source)?;
         self.player.Play()?;
         // Generous ceiling: a stuck player must not freeze Ouro forever.
@@ -85,7 +88,6 @@ impl Voice {
         let _ = self.player.RemoveMediaFailed(failed);
         Ok(())
     }
-
 }
 
 /// What a model writes is not always what should be read aloud.
@@ -98,7 +100,15 @@ pub fn clean(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     // His name is Ouro, whatever a model says — and said as a word.
-    for bad in ["J.A.R.V.I.S.", "J.A.R.V.I.S", "JARVIS", "Jarvis", "jarvis", "OURO", "O.U.R.O."] {
+    for bad in [
+        "J.A.R.V.I.S.",
+        "J.A.R.V.I.S",
+        "JARVIS",
+        "Jarvis",
+        "jarvis",
+        "OURO",
+        "O.U.R.O.",
+    ] {
         s = s.replace(bad, "Ouro");
     }
     s.trim().to_string()
@@ -110,7 +120,10 @@ mod tests {
 
     #[test]
     fn never_says_jarvis_and_drops_markup() {
-        assert_eq!(clean("**Bonjour**, je suis JARVIS."), "Bonjour , je suis Ouro.");
+        assert_eq!(
+            clean("**Bonjour**, je suis JARVIS."),
+            "Bonjour , je suis Ouro."
+        );
         assert_eq!(clean("Voir https://x.com ici"), "Voir ici");
     }
 }

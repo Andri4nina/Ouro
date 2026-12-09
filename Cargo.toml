@@ -21,10 +21,8 @@ version = "0.101"
 features = [
   "Foundation",
   "Foundation_Collections",
-  "Globalization",
   "Media_Core",
   "Media_Playback",
-  "Media_SpeechRecognition",
   "Media_SpeechSynthesis",
   "Storage_Streams",
   "Win32_Foundation",

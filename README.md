@@ -38,12 +38,12 @@ Clic droit : réveiller, mettre en veille, configuration, journal, quitter.
 
 ## Installation
 
-Prérequis : Rust, et une fois pour toutes :
+Prérequis : Rust, et une fois pour toutes
 
-1. **Reconnaissance vocale en ligne** de Windows activée :
-   Paramètres › Confidentialité › Voix (Ouro vous y emmène s'il le faut).
-2. **Claude Code connecté** à votre abonnement : dans un terminal, `claude`,
-   puis `/login`.
+**une clé Groq gratuite** : créez-la sur https://console.groq.com/keys (sans
+carte bancaire) et collez-la dans la configuration (voir plus bas). Elle sert
+à la fois à **entendre** (Whisper transcrit vos phrases en français) et, par
+défaut, à **réfléchir**. Aucun réglage Windows n'est nécessaire.
 
 ```powershell
 cargo build --release
@@ -56,9 +56,20 @@ démarrage automatique. `ouro --check` dit ce qui marche et ce qui manque.
 
 ## Choisir l'IA
 
-Par défaut Ouro utilise **votre abonnement Claude** (via Claude Code, sans clé).
-Pour une autre IA, ouvrez la configuration (clic droit sur la pastille ›
-Configuration, ou `%APPDATA%\Ouro\config.toml`) :
+Par défaut Ouro utilise **Groq**, gratuit et rapide (Llama 3.3 70B). Ouvrez la
+configuration (clic droit sur la pastille › Configuration, ou
+`%APPDATA%\Ouro\config.toml`) et collez votre clé :
+
+```toml
+brain = "groq"
+
+[providers.groq]
+base_url = "https://api.groq.com/openai/v1"
+model = "llama-3.3-70b-versatile"
+api_key = "votre clé"
+```
+
+Pour une autre IA, changez `brain` et renseignez sa clé, par exemple :
 
 ```toml
 brain = "mistral"
@@ -69,9 +80,9 @@ model = "mistral-large-latest"
 api_key = "votre clé"
 ```
 
-OpenAI, Mistral, Groq, OpenRouter, Gemini et Ollama sont déjà listés ; toute API
-compatible OpenAI s'ajoute de la même façon. À la voix : « Ouro, utilise
-Mistral », « repasse sur Claude ». Les clés restent dans ce fichier, jamais dans
+Groq, Gemini, OpenRouter, Mistral, OpenAI et Ollama (local, sans clé) sont déjà
+listés ; toute API compatible OpenAI s'ajoute de la même façon. À la voix :
+« Ouro, utilise Mistral », « passe sur Groq ». Les clés restent dans ce fichier, jamais dans
 le code ni dans git.
 
 ## Fichiers
@@ -79,10 +90,10 @@ le code ni dans git.
 | Fichier | Rôle |
 | --- | --- |
 | `src/main.rs` | veille, réveil, conversation, exécution des actions, installation |
-| `src/ears.rs` | reconnaissance vocale française (Windows) |
+| `src/ears.rs` | micro, détection de la voix, transcription Whisper (Groq) |
 | `src/voice.rs` | voix française (Windows) |
 | `src/clap.rs` | détection des claps et claquements de doigts |
-| `src/brain.rs` | Claude ou autre IA → réponse + actions JSON |
+| `src/brain.rs` | l'IA choisie → réponse + actions JSON |
 | `src/apps.rs`, `src/files.rs`, `src/projects.rs` | applications, documents et diaporamas, projets |
 | `src/tray.rs` | pastille et menu |
 | `src/config.rs`, `src/words.rs`, `src/log.rs` | configuration, phrases reconnues, journal |

@@ -102,12 +102,24 @@ fn score(name: &str, want: &str) -> i32 {
 
 pub fn find(spoken: &str) -> Option<Found> {
     let mut want = fold(spoken.trim());
-    for prefix in ["l'application ", "l'appli ", "application ", "le ", "la ", "les ", "l'"] {
+    for prefix in [
+        "l'application ",
+        "l'appli ",
+        "application ",
+        "le ",
+        "la ",
+        "les ",
+        "l'",
+    ] {
         if let Some(r) = want.strip_prefix(prefix) {
             want = r.to_string();
         }
     }
-    let want = SPOKEN.iter().find(|(k, _)| *k == want).map(|(_, v)| v.to_string()).unwrap_or(want);
+    let want = SPOKEN
+        .iter()
+        .find(|(k, _)| *k == want)
+        .map(|(_, v)| v.to_string())
+        .unwrap_or(want);
     let best = catalogue()
         .iter()
         .map(|a| (score(&a.name, &want), a))
@@ -118,13 +130,18 @@ pub fn find(spoken: &str) -> Option<Found> {
             return Some(Found::App(a.clone()));
         }
     }
-    EXTRAS.iter().find(|(k, _)| fold(k) == want).map(|(_, c)| Found::Command(c.to_string()))
+    EXTRAS
+        .iter()
+        .find(|(k, _)| fold(k) == want)
+        .map(|(_, c)| Found::Command(c.to_string()))
 }
 
 pub fn open(found: &Found) -> std::io::Result<()> {
     match found {
         Found::App(a) => {
-            Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{}", a.id)).spawn()?;
+            Command::new("explorer.exe")
+                .arg(format!("shell:AppsFolder\\{}", a.id))
+                .spawn()?;
         }
         Found::Command(c) => {
             open_target(c)?;
@@ -135,7 +152,10 @@ pub fn open(found: &Found) -> std::io::Result<()> {
 
 /// Open a file, folder, URL or program the way a double-click would.
 pub fn open_target(target: &str) -> std::io::Result<()> {
-    Command::new("cmd").args(["/C", "start", "", target]).creation_flags_hidden().spawn()?;
+    Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .creation_flags_hidden()
+        .spawn()?;
     Ok(())
 }
 
@@ -145,7 +165,10 @@ mod tests {
 
     #[test]
     fn closest_name_wins() {
-        assert!(score("Visual Studio Code", "visual studio code") > score("Visual Studio 2022", "visual studio code"));
+        assert!(
+            score("Visual Studio Code", "visual studio code")
+                > score("Visual Studio 2022", "visual studio code")
+        );
         assert!(score("Spotify", "spotify") > score("Spotify Web Helper", "spotify"));
         assert_eq!(score("Paint", "word"), 0);
     }

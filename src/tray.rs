@@ -72,7 +72,15 @@ pub fn run(tx: Sender<Event>, ready: impl FnOnce(EventLoopProxy<Ui>) + 'static) 
     let log = MenuItem::new("Journal", true, None);
     let quit = MenuItem::new("Quitter Ouro", true, None);
     let menu = Menu::new();
-    let _ = menu.append_items(&[&wake, &sleep, &PredefinedMenuItem::separator(), &config, &log, &PredefinedMenuItem::separator(), &quit]);
+    let _ = menu.append_items(&[
+        &wake,
+        &sleep,
+        &PredefinedMenuItem::separator(),
+        &config,
+        &log,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
     let ids = [
         (wake.id().clone(), Cmd::Wake),
         (sleep.id().clone(), Cmd::Sleep),

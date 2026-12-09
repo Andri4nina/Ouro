@@ -19,7 +19,11 @@ pub struct Provider {
 
 impl Default for Provider {
     fn default() -> Self {
-        Self { base_url: String::new(), model: String::new(), api_key: String::new() }
+        Self {
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        }
     }
 }
 
@@ -30,11 +34,10 @@ pub struct Config {
     pub voice: String,
     /// 1.0 is Windows' normal pace.
     pub speaking_rate: f64,
-    /// "claude" (your Claude subscription, through Claude Code) or the name of
-    /// one of the [providers] below.
+    /// The name of one of the [providers] below.
     pub brain: String,
-    /// Model for the Claude brain: "sonnet", "opus", "haiku" or a full id.
-    pub claude_model: String,
+    /// Whisper model used to hear you, through Groq (same key as [providers.groq]).
+    pub stt_model: String,
     /// Folders whose sub-folders are your projects.
     pub project_dirs: Vec<String>,
     /// How sure the offline recogniser must be that it heard "Ouro" (0-3:
@@ -52,25 +55,46 @@ impl Default for Config {
             model: model.into(),
             api_key: String::new(),
         };
-        providers.insert("openai".into(), p("https://api.openai.com/v1", "gpt-4o-mini"));
-        providers.insert("mistral".into(), p("https://api.mistral.ai/v1", "mistral-large-latest"));
-        providers.insert("groq".into(), p("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"));
-        providers.insert("openrouter".into(), p("https://openrouter.ai/api/v1", "google/gemini-2.5-flash"));
+        providers.insert(
+            "openai".into(),
+            p("https://api.openai.com/v1", "gpt-4o-mini"),
+        );
+        providers.insert(
+            "mistral".into(),
+            p("https://api.mistral.ai/v1", "mistral-large-latest"),
+        );
+        providers.insert(
+            "groq".into(),
+            p("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        );
+        providers.insert(
+            "openrouter".into(),
+            p("https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
+        );
         providers.insert(
             "gemini".into(),
-            p("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+            p(
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-2.5-flash",
+            ),
         );
         providers.insert("ollama".into(), p("http://localhost:11434/v1", "llama3.1"));
         Self {
             voice: "Paul".into(),
             speaking_rate: 1.05,
-            brain: "claude".into(),
-            claude_model: "sonnet".into(),
-            project_dirs: ["C:\\Projet", "D:\\Projet", "E:\\Projet", "D:\\Projets", "E:\\Projets"]
-                .iter()
-                .filter(|d| std::path::Path::new(d).exists())
-                .map(|d| d.to_string())
-                .collect(),
+            brain: "groq".into(),
+            stt_model: "whisper-large-v3-turbo".into(),
+            project_dirs: [
+                "C:\\Projet",
+                "D:\\Projet",
+                "E:\\Projet",
+                "D:\\Projets",
+                "E:\\Projets",
+            ]
+            .iter()
+            .filter(|d| std::path::Path::new(d).exists())
+            .map(|d| d.to_string())
+            .collect(),
             wake_confidence: 2,
             providers,
         }
@@ -78,7 +102,9 @@ impl Default for Config {
 }
 
 pub fn home() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("Ouro");
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -91,10 +117,12 @@ pub fn path() -> PathBuf {
 const HEADER: &str = "\
 # Ouro — configuration
 #
-# brain : \"claude\" utilise ton abonnement Claude (via Claude Code, sans clé).
-#         Pour une autre IA, mets ici le nom d'un fournisseur ci-dessous
-#         (openai, mistral, groq, openrouter, gemini, ollama…) et renseigne
-#         sa clé dans api_key. Tu peux aussi dire : « Ouro, utilise Mistral ».
+# brain : l'IA qu'Ouro utilise, parmi les fournisseurs ci-dessous.
+#         Par défaut Groq, gratuit : crée ta clé sur https://console.groq.com/keys
+#         et colle-la dans api_key sous [providers.groq].
+#         Gemini (https://aistudio.google.com/apikey) et OpenRouter (modèles
+#         « :free ») ont aussi des offres gratuites ; Ollama tourne en local.
+#         Tu peux aussi dire : « Ouro, utilise Gemini ».
 # Tu peux ajouter un fournisseur : toute API compatible OpenAI fonctionne.
 # Ne partage jamais ce fichier : il contient tes clés.
 
@@ -103,10 +131,21 @@ const HEADER: &str = "\
 pub fn load() -> Config {
     let p = path();
     match std::fs::read_to_string(&p) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-            crate::log::line(&format!("config illisible ({e}) — valeurs par défaut"));
-            Config::default()
-        }),
+        Ok(text) => {
+            let mut c: Config = toml::from_str(&text).unwrap_or_else(|e| {
+                crate::log::line(&format!("config illisible ({e}) — valeurs par défaut"));
+                Config::default()
+            });
+            // Claude is no longer a brain: an old file is moved to Groq.
+            if c.provider().is_none() {
+                c.brain = "groq".into();
+                c.providers
+                    .entry("groq".into())
+                    .or_insert_with(|| Config::default().providers["groq"].clone());
+                let _ = save(&c);
+            }
+            c
+        }
         Err(_) => {
             let c = Config::default();
             let _ = save(&c);
@@ -122,12 +161,26 @@ pub fn save(c: &Config) -> Result<()> {
 }
 
 impl Config {
-    /// The provider currently selected as brain, if it is not Claude.
-    pub fn provider(&self) -> Option<(&String, &Provider)> {
-        if self.brain.eq_ignore_ascii_case("claude") {
-            return None;
+    /// Where and how Ouro sends what he hears to be written down.
+    pub fn whisper(&self) -> crate::ears::Whisper {
+        let p = self.providers.get("groq").cloned().unwrap_or_default();
+        let base = if p.base_url.is_empty() {
+            "https://api.groq.com/openai/v1".to_string()
+        } else {
+            p.base_url
+        };
+        crate::ears::Whisper {
+            url: format!("{}/audio/transcriptions", base.trim_end_matches('/')),
+            key: p.api_key,
+            model: self.stt_model.clone(),
         }
-        self.providers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&self.brain))
+    }
+
+    /// The provider currently selected as brain.
+    pub fn provider(&self) -> Option<(&String, &Provider)> {
+        self.providers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&self.brain))
     }
 }
 
@@ -140,9 +193,12 @@ mod tests {
         let c = Config::default();
         let text = toml::to_string_pretty(&c).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
-        assert_eq!(back.brain, "claude");
+        assert_eq!(back.brain, "groq");
         assert!(back.providers.contains_key("mistral"));
-        assert!(back.provider().is_none());
+        assert_eq!(
+            back.provider().unwrap().1.base_url,
+            "https://api.groq.com/openai/v1"
+        );
     }
 
     #[test]

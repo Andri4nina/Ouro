@@ -11,12 +11,34 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 const KEEP: &[&str] = &[
-    "pptx", "ppt", "ppsx", "pps", "pdf", "docx", "doc", "odt", "xlsx", "xls", "csv", "txt", "md", "odp",
+    "pptx", "ppt", "ppsx", "pps", "pdf", "docx", "doc", "odt", "xlsx", "xls", "csv", "txt", "md",
+    "odp",
 ];
 const SKIP: &[&str] = &[
-    "node_modules", ".git", "target", "windows", "program files", "program files (x86)", "programdata",
-    "appdata", "$recycle.bin", "system volume information", ".venv", "venv", "__pycache__", "dist",
-    "build", ".next", ".cache", "library", "vendor", "obj", "bin", ".gradle", ".idea", "packages",
+    "node_modules",
+    ".git",
+    "target",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "appdata",
+    "$recycle.bin",
+    "system volume information",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".next",
+    ".cache",
+    "library",
+    "vendor",
+    "obj",
+    "bin",
+    ".gradle",
+    ".idea",
+    "packages",
 ];
 const MAX_DEPTH: usize = 9;
 
@@ -29,7 +51,15 @@ fn index() -> &'static Mutex<Option<Vec<PathBuf>>> {
 fn roots() -> Vec<PathBuf> {
     let mut r = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        for sub in ["Desktop", "Bureau", "Documents", "Downloads", "Téléchargements", "OneDrive", "Pictures"] {
+        for sub in [
+            "Desktop",
+            "Bureau",
+            "Documents",
+            "Downloads",
+            "Téléchargements",
+            "OneDrive",
+            "Pictures",
+        ] {
             let p = home.join(sub);
             if p.is_dir() {
                 r.push(p);
@@ -68,7 +98,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, dirs: &mut usize) {
     if depth > MAX_DEPTH {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     *dirs += 1;
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
@@ -95,7 +127,9 @@ pub enum Search {
 
 fn is_slides(p: &Path) -> bool {
     matches!(
-        p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(),
+        p.extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .as_deref(),
         Some("pptx" | "ppt" | "ppsx" | "pps" | "odp")
     )
 }
@@ -103,9 +137,35 @@ fn is_slides(p: &Path) -> bool {
 /// Best matches for a spoken description, best first.
 pub fn search(query: &str, slides_only: bool) -> Search {
     let guard = index().lock().unwrap();
-    let Some(all) = guard.as_ref() else { return Search::NotReady };
-    let stop = ["le", "la", "les", "de", "du", "des", "ma", "mon", "mes", "sur", "un", "une", "fichier", "presentation", "powerpoint", "diaporama", "document", "pdf", "d'", "l'"];
-    let q: Vec<String> = words(query).into_iter().filter(|w| !stop.contains(&w.as_str())).collect();
+    let Some(all) = guard.as_ref() else {
+        return Search::NotReady;
+    };
+    let stop = [
+        "le",
+        "la",
+        "les",
+        "de",
+        "du",
+        "des",
+        "ma",
+        "mon",
+        "mes",
+        "sur",
+        "un",
+        "une",
+        "fichier",
+        "presentation",
+        "powerpoint",
+        "diaporama",
+        "document",
+        "pdf",
+        "d'",
+        "l'",
+    ];
+    let q: Vec<String> = words(query)
+        .into_iter()
+        .filter(|w| !stop.contains(&w.as_str()))
+        .collect();
     let mut scored: Vec<(i32, &PathBuf)> = all
         .iter()
         .filter(|p| !slides_only || is_slides(p))
@@ -131,7 +191,14 @@ pub fn search(query: &str, slides_only: bool) -> Search {
     // Among equals, the most recently changed first.
     let mut best: Vec<(std::time::SystemTime, PathBuf)> = scored
         .into_iter()
-        .map(|(_, p)| (std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p.clone()))
+        .map(|(_, p)| {
+            (
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                p.clone(),
+            )
+        })
         .collect();
     best.sort_by(|a, b| b.0.cmp(&a.0));
     if best.is_empty() {
@@ -153,7 +220,12 @@ fn powerpoint() -> Option<PathBuf> {
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let line = text.lines().find(|l| l.contains("REG_SZ"))?;
-    let path = line.split("REG_SZ").nth(1)?.trim().trim_matches('"').to_string();
+    let path = line
+        .split("REG_SZ")
+        .nth(1)?
+        .trim()
+        .trim_matches('"')
+        .to_string();
     let p = PathBuf::from(path);
     p.exists().then_some(p)
 }
@@ -171,5 +243,7 @@ pub fn slideshow(path: &Path) -> std::io::Result<()> {
 
 /// A name to say out loud for a file.
 pub fn spoken_name(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default()
+    p.file_stem()
+        .map(|s| s.to_string_lossy().replace(['_', '-'], " "))
+        .unwrap_or_default()
 }

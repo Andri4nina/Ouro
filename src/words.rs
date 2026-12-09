@@ -32,7 +32,9 @@ pub fn words(s: &str) -> Vec<String> {
 
 fn has_phrase(text: &str, phrases: &[&str]) -> bool {
     let t = format!(" {} ", words(text).join(" "));
-    phrases.iter().any(|p| t.contains(&format!(" {} ", words(p).join(" "))))
+    phrases
+        .iter()
+        .any(|p| t.contains(&format!(" {} ", words(p).join(" "))))
 }
 
 /// "Va dormir", "bonne nuit", "mets-toi en veille"…
@@ -40,8 +42,16 @@ pub fn is_sleep(text: &str) -> bool {
     has_phrase(
         text,
         &[
-            "va dormir", "vas dormir", "aller dormir", "tu peux dormir", "va te coucher",
-            "bonne nuit", "en veille", "eteins toi", "dodo", "dors",
+            "va dormir",
+            "vas dormir",
+            "aller dormir",
+            "tu peux dormir",
+            "va te coucher",
+            "bonne nuit",
+            "en veille",
+            "eteins toi",
+            "dodo",
+            "dors",
         ],
     )
 }
@@ -50,8 +60,20 @@ pub fn is_yes(text: &str) -> bool {
     has_phrase(
         text,
         &[
-            "oui", "ouais", "vas y", "d'accord", "ok", "okay", "confirme", "je confirme",
-            "fais le", "bien sur", "allez", "affirmatif", "c'est bon", "lance",
+            "oui",
+            "ouais",
+            "vas y",
+            "d'accord",
+            "ok",
+            "okay",
+            "confirme",
+            "je confirme",
+            "fais le",
+            "bien sur",
+            "allez",
+            "affirmatif",
+            "c'est bon",
+            "lance",
         ],
     ) && !is_no(text)
 }
@@ -59,7 +81,16 @@ pub fn is_yes(text: &str) -> bool {
 pub fn is_no(text: &str) -> bool {
     has_phrase(
         text,
-        &["non", "annule", "laisse tomber", "pas maintenant", "surtout pas", "arrete", "stop", "negatif"],
+        &[
+            "non",
+            "annule",
+            "laisse tomber",
+            "pas maintenant",
+            "surtout pas",
+            "arrete",
+            "stop",
+            "negatif",
+        ],
     )
 }
 
@@ -73,10 +104,19 @@ pub fn is_hush(text: &str) -> bool {
 pub fn strip_name(text: &str) -> String {
     let t = text.trim();
     let f = fold(t);
-    for name in ["hey ouro", "he ouro", "ok ouro", "dis ouro", "ouro", "euro", "hourra"] {
+    for name in [
+        "hey ouro", "he ouro", "ok ouro", "dis ouro", "ouro", "euro", "hourra",
+    ] {
         if f.starts_with(name) {
-            let rest = t.char_indices().nth(name.chars().count()).map(|(i, _)| &t[i..]).unwrap_or("");
-            return rest.trim_start_matches([',', ' ', '.', '!']).trim().to_string();
+            let rest = t
+                .char_indices()
+                .nth(name.chars().count())
+                .map(|(i, _)| &t[i..])
+                .unwrap_or("");
+            return rest
+                .trim_start_matches([',', ' ', '.', '!'])
+                .trim()
+                .to_string();
         }
     }
     t.to_string()
@@ -86,19 +126,32 @@ pub fn strip_name(text: &str) -> String {
 pub fn is_noise(text: &str) -> bool {
     let w = words(text);
     w.is_empty()
-        || (w.len() == 1 && ["euh", "hum", "ah", "oh", "hein", "bah", "ben", "mmh", "hm"].contains(&w[0].as_str()))
+        || (w.len() == 1
+            && ["euh", "hum", "ah", "oh", "hein", "bah", "ben", "mmh", "hm"]
+                .contains(&w[0].as_str()))
 }
 
-/// "Utilise Mistral", "passe sur Claude", "change de cerveau pour OpenAI".
+/// "Utilise Mistral", "passe sur Groq", "change de cerveau pour Gemini".
 pub fn brain_switch(text: &str, names: &[String]) -> Option<String> {
     let w = words(text);
-    let asks = has_phrase(text, &["utilise", "passe sur", "passe a", "change de cerveau", "bascule sur", "prends"]);
+    let asks = has_phrase(
+        text,
+        &[
+            "utilise",
+            "passe sur",
+            "passe a",
+            "change de cerveau",
+            "bascule sur",
+            "prends",
+        ],
+    );
     if !asks {
         return None;
     }
-    let mut all: Vec<String> = names.to_vec();
-    all.push("claude".into());
-    all.into_iter().find(|n| w.iter().any(|x| x == &fold(n)))
+    names
+        .iter()
+        .cloned()
+        .find(|n| w.iter().any(|x| x == &fold(n)))
 }
 
 #[cfg(test)]
@@ -132,8 +185,14 @@ mod tests {
     #[test]
     fn brain_switching() {
         let names = vec!["mistral".to_string(), "openai".to_string()];
-        assert_eq!(brain_switch("Ouro, utilise Mistral", &names).as_deref(), Some("mistral"));
-        assert_eq!(brain_switch("repasse sur Claude, passe sur claude", &names).as_deref(), Some("claude"));
+        assert_eq!(
+            brain_switch("Ouro, utilise Mistral", &names).as_deref(),
+            Some("mistral")
+        );
+        assert_eq!(
+            brain_switch("passe sur OpenAI", &names).as_deref(),
+            Some("openai")
+        );
         assert_eq!(brain_switch("ouvre mistral", &names), None);
     }
 }

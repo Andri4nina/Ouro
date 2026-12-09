@@ -31,7 +31,12 @@ pub enum Hit {
 
 impl Detector {
     pub fn new() -> Self {
-        Self { floor: 0.01, pending: None, last: None, last_clap: None }
+        Self {
+            floor: 0.01,
+            pending: None,
+            last: None,
+            last_clap: None,
+        }
     }
 
     /// Feed one window's RMS; returns what was recognised, if anything.
@@ -78,19 +83,21 @@ impl Detector {
 
 /// Listen to the default microphone forever, on its own thread.
 pub fn spawn(tx: Sender<Event>) {
-    std::thread::spawn(move || {
-        loop {
-            if let Err(e) = listen(tx.clone()) {
-                crate::log::line(&format!("micro (claps) indisponible : {e} — nouvel essai dans 10 s"));
-            }
-            std::thread::sleep(Duration::from_secs(10));
+    std::thread::spawn(move || loop {
+        if let Err(e) = listen(tx.clone()) {
+            crate::log::line(&format!(
+                "micro (claps) indisponible : {e} — nouvel essai dans 10 s"
+            ));
         }
+        std::thread::sleep(Duration::from_secs(10));
     });
 }
 
 fn listen(tx: Sender<Event>) -> anyhow::Result<()> {
     let host = cpal::default_host();
-    let device = host.default_input_device().ok_or_else(|| anyhow::anyhow!("aucun micro"))?;
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| anyhow::anyhow!("aucun micro"))?;
     let supported = device.default_input_config()?;
     let channels = supported.channels() as usize;
     let rate = supported.sample_rate() as f32;
@@ -125,7 +132,12 @@ fn listen(tx: Sender<Event>) -> anyhow::Result<()> {
     };
     let err_tx = dead_tx.clone();
     let on_err = move |e: cpal::Error| {
-        let _ = err_tx.send(e.to_string());
+        let msg = e.to_string();
+        // An overrun drops a few samples; it is not worth restarting for.
+        let m = msg.to_lowercase();
+        if !m.contains("underrun") && !m.contains("overrun") {
+            let _ = err_tx.send(msg);
+        }
     };
     let stream = match format {
         cpal::SampleFormat::F32 => device.build_input_stream(
