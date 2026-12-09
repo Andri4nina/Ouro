@@ -14,6 +14,15 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
 - **PowerPoint** : « lance ma présentation master » démarre le diaporama en
   plein écran ; « prépare ma présentation master » l'arme, et un
   **claquement de doigts** le lance.
+- **Piloter le diaporama** : pendant un diaporama lancé par Ouro, la webcam
+  s'allume et suit vos mains — **l'index seul tendu** fait avancer,
+  **la main gauche grande ouverte** (cinq doigts) fait reculer. À la voix aussi :
+  « suivante », « précédente », « termine la présentation ». La webcam s'éteint
+  dès que le diaporama se ferme.
+- **Mode silencieux** (soutenance, réunion) : « Ouro, ne parle pas pendant ma
+  soutenance ». Il n'ouvre plus la bouche et n'agit que sur les phrases qui
+  commencent par « Ouro » ; les gestes et « suivante » marchent toujours.
+  « Ouro, tu peux reparler » le rétablit.
 - **Projets** (`D:\Projet`, `E:\Projet`…) : « ouvre le projet Portfolio »,
   « ouvre Portfolio dans VS Code », « lance le projet Portfolio » — il trouve la
   commande (`npm run dev`, `cargo run`, `python main.py`…) et la lance dans sa
@@ -22,13 +31,13 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   commandes PowerShell.
 
 - **Mémoire** : « retiens que je présente le master lundi », « oublie ça ».
-  Ces faits sont gardés dans `%APPDATA%\Ouro\memoire.txt` (clic droit sur la
+  Ces faits sont gardés dans `%USERPROFILE%\.ouro\memoire.txt` (clic droit sur la
   pastille › Mémoire d'Ouro) et servent à toutes ses réponses, même après un
   redémarrage. Réveillé, il garde aussi le fil des 20 derniers échanges
   (`history` dans la configuration).
 
 **Vous gardez la décision finale** : lancer un projet, une commande, verrouiller
-ou éteindre le PC attend votre « oui » (« Monsieur, je dois … Je le fais ? »).
+ou éteindre le PC attend votre « oui » (« Patron, je dois … Je le fais ? »).
 
 ## La pastille
 
@@ -51,20 +60,29 @@ carte bancaire) et collez-la dans la configuration (voir plus bas). Elle sert
 à la fois à **entendre** (Whisper transcrit vos phrases en français) et, par
 défaut, à **réfléchir**. Aucun réglage Windows n'est nécessaire.
 
+Pour les gestes (une fois) : un environnement Python avec MediaPipe et le
+modèle de main de Google.
+
+```powershell
+python -m venv $env:USERPROFILE\.ouro\gestes
+& $env:USERPROFILE\.ouro\gestes\Scripts\python.exe -m pip install mediapipe opencv-python
+Invoke-WebRequest https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task -OutFile $env:USERPROFILE\.ouro\gestes\hand_landmarker.task
+```
+
 ```powershell
 cargo build --release
 .\target\release\ouro.exe --install
 ```
 
-`--install` copie Ouro dans `%LOCALAPPDATA%\Programs\Ouro`, l'ajoute au menu
-Démarrer, le lance avec Windows et le démarre. `--uninstall` retire le
+`--install` copie Ouro dans `%USERPROFILE%\.ouroin`, l'ajoute au menu
+Démarrer et au dossier Démarrage (il se lance avec Windows) et le démarre. `--uninstall` retire le
 démarrage automatique. `ouro --check` dit ce qui marche et ce qui manque.
 
 ## Choisir l'IA
 
 Par défaut Ouro utilise **Groq**, gratuit et rapide (Llama 3.3 70B). Ouvrez la
 configuration (clic droit sur la pastille › Configuration, ou
-`%APPDATA%\Ouro\config.toml`) et collez votre clé :
+`%USERPROFILE%\.ouro\config.toml`) et collez votre clé :
 
 ```toml
 brain = "groq"
@@ -101,10 +119,13 @@ le code ni dans git.
 | `src/clap.rs` | détection des claps et claquements de doigts |
 | `src/brain.rs` | l'IA choisie → réponse + actions JSON |
 | `src/apps.rs`, `src/files.rs`, `src/projects.rs` | applications, documents et diaporamas, projets |
+| `src/slides.rs`, `src/gestures.rs`, `gestes/` | pilotage du diaporama, gestes à la webcam (MediaPipe) |
+| `src/memory.rs` | mémoire durable |
 | `src/tray.rs` | pastille et menu |
 | `src/config.rs`, `src/words.rs`, `src/log.rs` | configuration, phrases reconnues, journal |
 
-Journal : `%APPDATA%\Ouro\ouro.log`.
+Tout ce qui appartient à Ouro est dans `%USERPROFILE%\.ouro` : configuration,
+mémoire, journal (`ouro.log`), programme et gestes.
 
 ## Licence
 

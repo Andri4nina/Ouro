@@ -13,9 +13,11 @@ mod clap;
 mod config;
 mod ears;
 mod files;
+mod gestures;
 mod log;
 mod memory;
 mod projects;
+mod slides;
 mod tray;
 mod voice;
 mod words;
@@ -35,6 +37,8 @@ pub enum Event {
     Clap(Instant),
     DoubleClap(Instant),
     Menu(Cmd),
+    /// "next" or "previous", from a hand gesture in front of the webcam.
+    Gesture(String),
 }
 
 fn main() {
@@ -43,6 +47,11 @@ fn main() {
         Some("--install") => return install(),
         Some("--uninstall") => return uninstall(),
         Some("--check") => return check(),
+        Some("--slide") => {
+            let to = args.get(1).map(String::as_str).unwrap_or("next");
+            println!("diaporama ouvert : {} ; {to} : {}", slides::running(), slides::go(to));
+            return;
+        }
         Some("--find") => {
             let cfg = config::load();
             let q = args[2..].join(" ");
@@ -117,6 +126,8 @@ struct Ouro {
     armed: Option<PathBuf>,
     quiet_until: Instant,
     last_ear_problem: Option<Instant>,
+    silent: bool,
+    gestures: gestures::Gestures,
 }
 
 impl Ouro {
@@ -129,6 +140,7 @@ impl Ouro {
                 None
             }
         };
+        let gestures = gestures::Gestures::new(tx.clone());
         Self {
             cfg,
             rx,
@@ -142,6 +154,8 @@ impl Ouro {
             armed: None,
             quiet_until: Instant::now(),
             last_ear_problem: None,
+            silent: false,
+            gestures,
         }
     }
 
@@ -161,6 +175,13 @@ impl Ouro {
     fn say(&mut self, text: &str) {
         let text = text.trim();
         if text.is_empty() {
+            return;
+        }
+        if self.silent {
+            // Silent mode: nothing is said; the dot's tooltip shows it instead.
+            log::line(&format!("Ouro (muet) : {text}"));
+            let tip: String = text.chars().take(100).collect();
+            self.show(Look::Listening, &format!("muet — {tip}"));
             return;
         }
         log::line(&format!("Ouro : {text}"));
@@ -209,10 +230,19 @@ impl Ouro {
                 Event::Clap(t) if t > self.quiet_until && self.awake => {
                     if let Some(p) = self.armed.take() {
                         log::line(&format!("claquement : diaporama {}", p.display()));
-                        if let Err(e) = files::slideshow(&p) {
-                            self.say(&format!("Je n'arrive pas à lancer le diaporama. {e}"));
+                        match files::slideshow(&p) {
+                            Ok(()) => self.gestures.start(),
+                            Err(e) => {
+                                self.say(&format!("Je n'arrive pas à lancer le diaporama. {e}"))
+                            }
                         }
                         self.idle_look();
+                    }
+                }
+                Event::Gesture(to) => {
+                    if slides::running() {
+                        log::line(&format!("geste : {to}"));
+                        slides::go(&to);
                     }
                 }
                 Event::Heard(text, t) if self.awake && t > self.quiet_until => {
@@ -297,8 +327,8 @@ impl Ouro {
         self.last_ear_problem = None;
         self.listen();
         let hello = [
-            "Oui, monsieur ?",
-            "Je vous écoute, monsieur.",
+            "Oui, patron ?",
+            "Je vous écoute, chef.",
             "Ouro à votre service.",
         ];
         self.say(hello[rand::random::<usize>() % hello.len()]);
@@ -308,7 +338,7 @@ impl Ouro {
         log::line("veille");
         self.pending = None;
         self.armed = None;
-        self.say("Je me mets en veille. À plus tard, monsieur.");
+        self.say("Je me mets en veille. À plus tard, patron.");
         self.awake = false;
         if let Some(e) = self.ears.as_mut() {
             e.stop();
@@ -319,7 +349,25 @@ impl Ouro {
 
     fn handle(&mut self, heard: &str) {
         let text = words::strip_name(heard);
+        let named = text != heard.trim();
         if words::is_noise(&text) {
+            return;
+        }
+        if self.silent && words::is_silence_off(&text) {
+            return self.set_silent(false);
+        }
+        if words::is_silence_on(&text) {
+            return self.set_silent(true);
+        }
+        // Slideshow driving works by voice too, with or without the name.
+        if let Some(to) = words::slide_command(&text) {
+            if slides::running() {
+                return self.slide(to);
+            }
+        }
+        // Silent (a defence, a meeting): only what starts with "Ouro" counts,
+        // so what you say to the room never turns into an action.
+        if self.silent && !named && self.pending.is_none() {
             return;
         }
         // An answer to "Je le fais ?"
@@ -355,6 +403,32 @@ impl Ouro {
             return self.set_brain(&b);
         }
         self.think(&text);
+    }
+
+    fn set_silent(&mut self, on: bool) {
+        if on {
+            self.say(
+                "Entendu, patron. Je me tais ; dites « Ouro » avant de me demander quelque chose.",
+            );
+            self.silent = true;
+            log::line("mode silencieux");
+            self.show(
+                Look::Listening,
+                "mode silencieux (dites « Ouro, tu peux reparler »)",
+            );
+        } else {
+            self.silent = false;
+            log::line("fin du mode silencieux");
+            self.say("Je peux de nouveau parler, patron.");
+        }
+    }
+
+    fn slide(&mut self, to: &str) {
+        log::line(&format!("diaporama : {to}"));
+        slides::go(to);
+        if to == "end" {
+            self.gestures.stop();
+        }
     }
 
     fn set_brain(&mut self, name: &str) {
@@ -426,7 +500,7 @@ impl Ouro {
                         asked: 0,
                     });
                     self.say(&format!(
-                        "Monsieur, je dois {}. Je le fais ?",
+                        "Patron, je dois {}. Je le fais ?",
                         what.join(", puis ")
                     ));
                 }
@@ -523,7 +597,10 @@ impl Ouro {
                         ))
                     } else {
                         match files::slideshow(&p) {
-                            Ok(()) => Some(format!("Je lance {n}.")),
+                            Ok(()) => {
+                                self.gestures.start();
+                                Some(format!("Je lance {n}."))
+                            }
                             Err(e) => Some(format!("Je n'arrive pas à lancer le diaporama. {e}")),
                         }
                     }
@@ -585,6 +662,14 @@ impl Ouro {
             }
             Action::SetBrain { name } => {
                 self.set_brain(&name);
+                None
+            }
+            Action::Silence { on } => {
+                self.set_silent(on);
+                None
+            }
+            Action::Slide { to } => {
+                self.slide(&to);
                 None
             }
             Action::Remember { fact } => {
@@ -712,22 +797,30 @@ fn check() {
 }
 
 fn install_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Programs").join("Ouro")
+    config::home().join("bin")
 }
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Copy Ouro to %LOCALAPPDATA%\Programs\Ouro, start it with Windows, add it
-/// to the Start menu, and launch it.
-fn install() {
-    let me = std::env::current_exe().expect("chemin d'Ouro");
-    let dir = install_dir();
-    let target = dir.join("ouro.exe");
-    let _ = std::fs::create_dir_all(&dir);
-    // Stop a running copy so it can be replaced.
+fn shortcut(folder: &str, target: Option<&std::path::Path>) {
+    let ps = match target {
+        Some(t) => format!(
+            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('{folder}')+'\\Ouro.lnk'); \
+             $s.TargetPath='{}'; $s.WorkingDirectory='{}'; $s.Description='Ouro, assistant vocal'; $s.Save()",
+            t.display(),
+            t.parent().map(|p| p.display().to_string()).unwrap_or_default()
+        ),
+        None => format!(
+            "Remove-Item ([Environment]::GetFolderPath('{folder}')+'\\Ouro.lnk') -ErrorAction SilentlyContinue"
+        ),
+    };
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .creation_flags_hidden()
+        .status();
+}
+
+fn stop_other_copies() {
     let _ = Command::new("taskkill")
         .args([
             "/F",
@@ -739,61 +832,50 @@ fn install() {
         .creation_flags_hidden()
         .output();
     std::thread::sleep(Duration::from_millis(800));
+}
+
+/// What earlier versions installed: a Run key and %LOCALAPPDATA%\Programs\Ouro.
+fn remove_old_install() {
+    let _ = Command::new("reg")
+        .args(["delete", RUN_KEY, "/v", "Ouro", "/f"])
+        .creation_flags_hidden()
+        .output();
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        let _ = std::fs::remove_dir_all(PathBuf::from(l).join("Programs").join("Ouro"));
+    }
+}
+
+/// Copy Ouro to %USERPROFILE%\.ouro\bin, start it with Windows (Startup
+/// folder), add it to the Start menu, and launch it.
+fn install() {
+    let me = std::env::current_exe().expect("chemin d'Ouro");
+    let dir = install_dir();
+    let target = dir.join("ouro.exe");
+    let _ = std::fs::create_dir_all(&dir);
+    stop_other_copies();
+    remove_old_install();
     if me != target {
         if let Err(e) = std::fs::copy(&me, &target) {
             eprintln!("copie impossible vers {} : {e}", target.display());
             std::process::exit(1);
         }
     }
-    let quoted = format!("\"{}\"", target.display());
-    let ok = Command::new("reg")
-        .args([
-            "add", RUN_KEY, "/v", "Ouro", "/t", "REG_SZ", "/d", &quoted, "/f",
-        ])
-        .creation_flags_hidden()
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    let ps = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Programs')+'\\Ouro.lnk'); \
-         $s.TargetPath='{}'; $s.Description='Ouro, assistant vocal'; $s.Save()",
-        target.display()
-    );
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps])
-        .creation_flags_hidden()
-        .status();
+    shortcut("Startup", Some(&target));
+    shortcut("Programs", Some(&target));
     let _ = Command::new(&target).spawn();
     println!("Ouro installé dans {}", target.display());
-    println!(
-        "Démarrage avec Windows : {}",
-        if ok { "oui" } else { "échec" }
-    );
+    println!("Démarrage avec Windows : raccourci dans le dossier Démarrage");
     println!("Configuration : {}", config::path().display());
 }
 
 fn uninstall() {
-    let _ = Command::new("reg")
-        .args(["delete", RUN_KEY, "/v", "Ouro", "/f"])
-        .creation_flags_hidden()
-        .status();
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-Command", "Remove-Item ([Environment]::GetFolderPath('Programs')+'\\Ouro.lnk') -ErrorAction SilentlyContinue"])
-        .creation_flags_hidden()
-        .status();
-    let _ = Command::new("taskkill")
-        .args([
-            "/F",
-            "/IM",
-            "ouro.exe",
-            "/FI",
-            &format!("PID ne {}", std::process::id()),
-        ])
-        .creation_flags_hidden()
-        .output();
+    shortcut("Startup", None);
+    shortcut("Programs", None);
+    remove_old_install();
+    stop_other_copies();
     println!(
-        "Ouro ne démarre plus avec Windows. Le programme reste dans {}",
-        install_dir().display()
+        "Ouro ne démarre plus avec Windows. Le programme et vos réglages restent dans {}",
+        config::home().display()
     );
 }
 

@@ -1,4 +1,4 @@
-//! A plain log file: `%APPDATA%\Ouro\ouro.log` (kept under 1 MB).
+//! A plain log file: `%USERPROFILE%\.ouro\ouro.log` (kept under 1 MB).
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -94,6 +94,81 @@ pub fn is_no(text: &str) -> bool {
     )
 }
 
+/// "Ne parle pas pendant ma soutenance", "mode silencieux".
+pub fn is_silence_on(text: &str) -> bool {
+    !is_silence_off(text)
+        && has_phrase(
+            text,
+            &[
+                "ne parle pas",
+                "ne parle plus",
+                "ne dis rien",
+                "mode silencieux",
+                "mode soutenance",
+                "reste silencieux",
+                "reste muet",
+                "tais toi pendant",
+                "plus un mot",
+                "silence radio",
+                "sois silencieux",
+                "mode muet",
+            ],
+        )
+}
+
+/// "Tu peux reparler", "fin de la soutenance".
+pub fn is_silence_off(text: &str) -> bool {
+    has_phrase(
+        text,
+        &[
+            "tu peux parler",
+            "tu peux reparler",
+            "tu peux de nouveau parler",
+            "reparle",
+            "mode normal",
+            "fin de la soutenance",
+            "soutenance est finie",
+            "soutenance est terminee",
+            "sors du mode silencieux",
+            "quitte le mode silencieux",
+            "fin du mode silencieux",
+            "parle a nouveau",
+        ],
+    )
+}
+
+/// What to do with the running slideshow, if the sentence asks for it.
+pub fn slide_command(text: &str) -> Option<&'static str> {
+    let w = words(text);
+    if w.len() > 5 {
+        return None;
+    }
+    if has_phrase(
+        text,
+        &["suivante", "suivant", "diapo suivante", "avance", "next"],
+    ) {
+        Some("next")
+    } else if has_phrase(
+        text,
+        &["precedente", "precedent", "recule", "reviens", "retour"],
+    ) {
+        Some("previous")
+    } else if has_phrase(
+        text,
+        &[
+            "termine la presentation",
+            "fin du diaporama",
+            "arrete le diaporama",
+            "quitte le diaporama",
+            "ferme le diaporama",
+        ],
+    ) {
+        Some("end")
+    } else {
+        None
+    }
+}
+
 /// "Stop", "tais-toi": cut Ouro off.
 pub fn is_hush(text: &str) -> bool {
     let w = words(text);
@@ -173,6 +248,23 @@ mod tests {
         assert!(is_no("Non, annule"));
         assert!(!is_yes("non"));
         assert!(!is_yes("ouvre chrome"));
+    }
+
+    #[test]
+    fn silent_mode_phrases() {
+        assert!(is_silence_on("Ouro, ne parle pas pendant ma soutenance"));
+        assert!(is_silence_on("passe en mode silencieux"));
+        assert!(!is_silence_on("sors du mode silencieux"));
+        assert!(is_silence_off("Ouro, tu peux reparler"));
+        assert!(is_silence_off("la soutenance est finie"));
+    }
+
+    #[test]
+    fn slide_phrases() {
+        assert_eq!(slide_command("suivante"), Some("next"));
+        assert_eq!(slide_command("Ouro, diapo précédente"), Some("previous"));
+        assert_eq!(slide_command("termine la présentation"), Some("end"));
+        assert_eq!(slide_command("ouvre le projet portfolio"), None);
     }
 
     #[test]

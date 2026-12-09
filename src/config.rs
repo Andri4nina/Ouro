@@ -1,4 +1,4 @@
-//! Ouro's settings: `%APPDATA%\Ouro\config.toml`.
+//! Ouro's settings: `%USERPROFILE%\.ouro\config.toml`.
 //!
 //! Created with commented defaults on first run. This is also where the user
 //! puts API keys for other AIs — never in the code, never in git.
@@ -104,11 +104,17 @@ impl Default for Config {
     }
 }
 
+/// Everything of Ouro's lives in `%USERPROFILE%\.ouro` — deliberately not in
+/// AppData, which Windows redirects for programs started from a packaged app
+/// (the copies would then disagree about where the settings are).
 pub fn home() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("Ouro");
+    let dir = match std::env::var_os("OURO_HOME") {
+        Some(h) => PathBuf::from(h),
+        None => std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".ouro"),
+    };
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

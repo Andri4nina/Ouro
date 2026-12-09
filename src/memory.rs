@@ -1,5 +1,5 @@
 //! Ouro's lasting memory: what you asked him to remember, one fact per line
-//! in `%APPDATA%\Ouro\memoire.txt`. It survives sleep and restarts, and you
+//! in `%USERPROFILE%\.ouro\memoire.txt`. It survives sleep and restarts, and you
 //! can read or edit the file yourself.
 
 use crate::words::words;
@@ -83,12 +83,12 @@ pub fn forget_all() {
 mod tests {
     use super::*;
 
-    // One test touches the real file: run it alone with a temporary APPDATA.
+    // One test touches the real file: it uses a temporary OURO_HOME.
     #[test]
     fn remember_and_forget() {
         let dir = std::env::temp_dir().join(format!("ouro-mem-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::env::set_var("APPDATA", &dir);
+        std::env::set_var("OURO_HOME", &dir);
         assert!(remember("Mon projet principal est Portfolio."));
         assert!(!remember("mon projet principal est portfolio"));
         assert!(remember("Je présente le master lundi"));
