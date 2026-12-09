@@ -14,6 +14,7 @@ mod config;
 mod ears;
 mod files;
 mod log;
+mod memory;
 mod projects;
 mod tray;
 mod voice;
@@ -244,6 +245,12 @@ impl Ouro {
                 Event::Menu(Cmd::Config) => {
                     let _ = Command::new("notepad.exe").arg(config::path()).spawn();
                 }
+                Event::Menu(Cmd::Memory) => {
+                    if !memory::path().exists() {
+                        memory::forget_all(); // writes the file with its header
+                    }
+                    let _ = Command::new("notepad.exe").arg(memory::path()).spawn();
+                }
                 Event::Menu(Cmd::Log) => {
                     let _ = Command::new("notepad.exe")
                         .arg(config::home().join("ouro.log"))
@@ -397,7 +404,7 @@ impl Ouro {
                     user: text.to_string(),
                     ouro: reply.say.clone(),
                 });
-                if self.history.len() > 6 {
+                while self.history.len() > self.cfg.history {
                     self.history.remove(0);
                 }
                 self.say(&reply.say);
@@ -579,6 +586,20 @@ impl Ouro {
             Action::SetBrain { name } => {
                 self.set_brain(&name);
                 None
+            }
+            Action::Remember { fact } => {
+                memory::remember(&fact);
+                None
+            }
+            Action::Forget { about, all } => {
+                if all {
+                    memory::forget_all();
+                    None
+                } else if memory::forget(&about) == 0 {
+                    Some("Je n'avais rien retenu là-dessus.".into())
+                } else {
+                    None
+                }
             }
             Action::Unknown => None,
         };

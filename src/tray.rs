@@ -38,6 +38,7 @@ pub enum Cmd {
     Wake,
     Sleep,
     Config,
+    Memory,
     Log,
     Quit,
 }
@@ -69,6 +70,7 @@ pub fn run(tx: Sender<Event>, ready: impl FnOnce(EventLoopProxy<Ui>) + 'static) 
     let wake = MenuItem::new("Réveiller Ouro", true, None);
     let sleep = MenuItem::new("Mettre en veille", true, None);
     let config = MenuItem::new("Configuration (IA, clés, voix)…", true, None);
+    let memory = MenuItem::new("Mémoire d'Ouro…", true, None);
     let log = MenuItem::new("Journal", true, None);
     let quit = MenuItem::new("Quitter Ouro", true, None);
     let menu = Menu::new();
@@ -77,6 +79,7 @@ pub fn run(tx: Sender<Event>, ready: impl FnOnce(EventLoopProxy<Ui>) + 'static) 
         &sleep,
         &PredefinedMenuItem::separator(),
         &config,
+        &memory,
         &log,
         &PredefinedMenuItem::separator(),
         &quit,
@@ -85,6 +88,7 @@ pub fn run(tx: Sender<Event>, ready: impl FnOnce(EventLoopProxy<Ui>) + 'static) 
         (wake.id().clone(), Cmd::Wake),
         (sleep.id().clone(), Cmd::Sleep),
         (config.id().clone(), Cmd::Config),
+        (memory.id().clone(), Cmd::Memory),
         (log.id().clone(), Cmd::Log),
         (quit.id().clone(), Cmd::Quit),
     ];

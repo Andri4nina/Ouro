@@ -21,6 +21,12 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
 - **Le reste** : recherche web, sites, verrouiller / éteindre / redémarrer le PC,
   commandes PowerShell.
 
+- **Mémoire** : « retiens que je présente le master lundi », « oublie ça ».
+  Ces faits sont gardés dans `%APPDATA%\Ouro\memoire.txt` (clic droit sur la
+  pastille › Mémoire d'Ouro) et servent à toutes ses réponses, même après un
+  redémarrage. Réveillé, il garde aussi le fil des 20 derniers échanges
+  (`history` dans la configuration).
+
 **Vous gardez la décision finale** : lancer un projet, une commande, verrouiller
 ou éteindre le PC attend votre « oui » (« Monsieur, je dois … Je le fais ? »).
 

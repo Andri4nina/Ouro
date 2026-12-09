@@ -36,6 +36,8 @@ pub struct Config {
     pub speaking_rate: f64,
     /// The name of one of the [providers] below.
     pub brain: String,
+    /// How many recent exchanges are sent back to the AI while Ouro is awake.
+    pub history: usize,
     /// Whisper model used to hear you, through Groq (same key as [providers.groq]).
     pub stt_model: String,
     /// Folders whose sub-folders are your projects.
@@ -84,6 +86,7 @@ impl Default for Config {
             speaking_rate: 1.05,
             brain: "groq".into(),
             stt_model: "whisper-large-v3-turbo".into(),
+            history: 20,
             project_dirs: [
                 "C:\\Projet",
                 "D:\\Projet",

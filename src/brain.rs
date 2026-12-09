@@ -51,6 +51,15 @@ pub enum Action {
     SetBrain {
         name: String,
     },
+    Remember {
+        fact: String,
+    },
+    Forget {
+        #[serde(default)]
+        about: String,
+        #[serde(default)]
+        all: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -98,6 +107,10 @@ et Ouro exécute les actions. Actions possibles :
 - {{"type":"lock"}}, {{"type":"shutdown"}}, {{"type":"restart"}}
 - {{"type":"sleep"}}  quand l'utilisateur te dit d'aller dormir
 - {{"type":"set_brain","name":"groq|gemini|openrouter|mistral|ollama|..."}}
+- {{"type":"remember","fact":"le fait, formulé à la 3e personne, ex. Son projet principal est Portfolio"}}
+  quand l'utilisateur te demande de retenir quelque chose, ou te confie une
+  information durable et utile sur lui (préférence, échéance, habitude).
+- {{"type":"forget","about":"mots du fait à oublier"}} ou {{"type":"forget","all":true}}
 
 Règles :
 - Si la demande correspond à une action, mets-la dans "actions" et annonce-la
@@ -110,7 +123,20 @@ Règles :
 - N'invente jamais un résultat que tu ne connais pas.
 
 Date et heure : {now}.
-Projets de l'utilisateur : {projects}."#,
+Projets de l'utilisateur : {projects}.
+Ce que tu sais durablement de l'utilisateur (sers-t'en quand c'est utile) :
+{memory}"#,
+        memory = {
+            let f = crate::memory::facts();
+            if f.is_empty() {
+                "rien pour l'instant".to_string()
+            } else {
+                f.iter().map(|x| format!("- {x}")).collect::<Vec<_>>().join(
+                    "
+",
+                )
+            }
+        },
         projects = if projects.is_empty() {
             "aucun".into()
         } else {
