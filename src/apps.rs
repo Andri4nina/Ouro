@@ -103,6 +103,78 @@ const EXTRAS: &[(&str, &str)] = &[
     ("internet", "https://www.google.com"),
 ];
 
+/// Websites people name like apps. An installed app of the same name wins.
+const SITES: &[(&str, &str)] = &[
+    ("youtube", "https://www.youtube.com"),
+    ("youtube music", "https://music.youtube.com"),
+    ("gmail", "https://mail.google.com"),
+    ("google", "https://www.google.com"),
+    ("google drive", "https://drive.google.com"),
+    ("drive", "https://drive.google.com"),
+    ("google docs", "https://docs.google.com"),
+    ("google maps", "https://maps.google.com"),
+    ("maps", "https://maps.google.com"),
+    ("traduction", "https://translate.google.com"),
+    ("google traduction", "https://translate.google.com"),
+    ("facebook", "https://www.facebook.com"),
+    ("messenger", "https://www.messenger.com"),
+    ("instagram", "https://www.instagram.com"),
+    ("whatsapp", "https://web.whatsapp.com"),
+    ("netflix", "https://www.netflix.com"),
+    ("chatgpt", "https://chatgpt.com"),
+    ("claude", "https://claude.ai"),
+    ("github", "https://github.com"),
+    ("linkedin", "https://www.linkedin.com"),
+    ("twitter", "https://x.com"),
+    ("tiktok", "https://www.tiktok.com"),
+    ("twitch", "https://www.twitch.tv"),
+    ("outlook", "https://outlook.live.com"),
+    ("wikipedia", "https://fr.wikipedia.org"),
+    ("amazon", "https://www.amazon.fr"),
+    ("canva", "https://www.canva.com"),
+    ("figma", "https://www.figma.com"),
+    ("vercel", "https://vercel.com"),
+];
+
+/// The site an address belongs to ("youtube" for a YouTube search), as it
+/// appears in a browser tab's title.
+pub fn site_name(url: &str) -> Option<&'static str> {
+    let host = |u: &str| {
+        u.split("://")
+            .nth(1)
+            .unwrap_or(u)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let h = host(url);
+    let bare = |x: &str| x.trim_start_matches("www.").to_string();
+    SITES
+        .iter()
+        .filter(|(_, u)| bare(&host(u)) == bare(&h))
+        .map(|(k, _)| *k)
+        .min_by_key(|k| k.len())
+}
+
+/// Is this address a site's home page (not a search or a video)?
+pub fn is_home(url: &str) -> bool {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    !rest.trim_end_matches('/').contains(['/', '?'])
+}
+
+/// The address of a website named like an app ("YouTube", "le site Gmail").
+pub fn site(spoken: &str) -> Option<&'static str> {
+    let mut w = fold(spoken.trim());
+    for p in ["le site de ", "le site ", "site ", "le ", "la ", "l'"] {
+        if let Some(r) = w.strip_prefix(p) {
+            w = r.to_string();
+        }
+    }
+    let w = w.trim_end_matches(".com").replace(['-', '.'], " ");
+    SITES.iter().find(|(k, _)| *k == w.trim()).map(|(_, u)| *u)
+}
+
 #[derive(Clone)]
 pub enum Found {
     App(App),

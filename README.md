@@ -35,6 +35,12 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
 - **Le reste** : recherche web, sites, verrouiller / éteindre / redémarrer le PC,
   commandes PowerShell.
 
+- **Sites et contexte** : « ouvre YouTube » ouvre le site — et s'il est déjà
+  ouvert, il le remet devant au lieu d'en ouvrir un deuxième. « Mets Damso »,
+  « cherche 2 minutes du peuple », « non, plutôt… » juste après se font dans
+  YouTube, dans l'onglet déjà ouvert. Pour cela Ouro donne à l'IA les titres des
+  fenêtres ouvertes (l'onglet actif des navigateurs) et ce qu'il vient de faire.
+
 - **Voix** : Piper, une voix naturelle hors ligne (`%USERPROFILE%\.ouro\piper`).
   Tom (homme) par défaut, Siwis (femme) aussi installée. « Ouro, prends la voix
   Siwis », « change de voix » (passe à la suivante pour comparer), « prends la

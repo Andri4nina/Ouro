@@ -11,6 +11,7 @@ mod apps;
 mod brain;
 mod clap;
 mod config;
+mod desktop;
 mod ears;
 mod files;
 mod gestures;
@@ -47,6 +48,15 @@ fn main() {
         Some("--install") => return install(),
         Some("--uninstall") => return uninstall(),
         Some("--check") => return check(),
+        Some("--url") => {
+            // Open an address the way Ouro does (reusing an open tab).
+            println!("{:?}", open_url(&args[1..].join(" ")));
+            return;
+        }
+        Some("--windows") => {
+            desktop::titles().iter().for_each(|t| println!("{t}"));
+            return;
+        }
         Some("--ask") => {
             // Ask the brain in writing; prints its answer and actions, runs nothing.
             let cfg = config::load();
@@ -54,8 +64,22 @@ fn main() {
                 .iter()
                 .map(|p| projects::name(p))
                 .collect();
+            // Several sentences separated by "|" are asked in turn, as a conversation.
+            let all = args[1..].join(" ");
+            let mut said: Vec<&str> = all.split('|').map(str::trim).collect();
+            let last = said.pop().unwrap_or("");
+            let mut history = Vec::new();
+            for q in said {
+                if let Ok(r) = brain::ask(&cfg, &names, &history, q) {
+                    println!("> {q}\n  {} {:?}", r.say, r.actions);
+                    history.push(brain::Turn {
+                        user: q.into(),
+                        ouro: format!("{}  [actions faites : {:?}]", r.say, r.actions),
+                    });
+                }
+            }
             let t = Instant::now();
-            match brain::ask(&cfg, &names, &[], &args[1..].join(" ")) {
+            match brain::ask(&cfg, &names, &history, last) {
                 Ok(r) => println!(
                     "({} ms) dit : {}\nactions : {:?}",
                     t.elapsed().as_millis(),
@@ -141,6 +165,36 @@ struct Pending {
     actions: Vec<Action>,
     since: Instant,
     asked: u8,
+}
+
+/// Open an address, reusing the browser tab already on that site: its home
+/// page just comes back to the front, anything else (a search, a video) is
+/// loaded in that tab instead of a new one.
+fn open_url(url: &str) -> Option<String> {
+    static LAST: std::sync::Mutex<Option<(&'static str, Instant)>> = std::sync::Mutex::new(None);
+    if let Some(site) = apps::site_name(url) {
+        // A site opened seconds ago may not have its title yet.
+        let recent = LAST
+            .lock()
+            .unwrap()
+            .filter(|(s, t)| *s == site && t.elapsed() < Duration::from_secs(30))
+            .is_some();
+        let tab =
+            desktop::browser_tab(site).or_else(|| recent.then(desktop::loading_tab).flatten());
+        *LAST.lock().unwrap() = Some((site, Instant::now()));
+        if let Some(h) = tab {
+            let done = if apps::is_home(url) {
+                desktop::focus(h)
+            } else {
+                desktop::navigate(h, url)
+            };
+            log::line(&format!("onglet {site} déjà ouvert, réutilisé ({done})"));
+            if done {
+                return None;
+            }
+        }
+    }
+    apps::open_target(url).err().map(|e| e.to_string())
 }
 
 /// Voices Ouro can switch to by name: the Piper ones, then Windows' Paul.
@@ -554,9 +608,16 @@ impl Ouro {
         match result {
             Ok(reply) => {
                 log::line(&format!("actions : {:?}", reply.actions));
+                // What he did, not only what he said: the next request
+                // ("mets plutôt X", "dedans") often builds on it.
+                let ouro = if reply.actions.is_empty() {
+                    reply.say.clone()
+                } else {
+                    format!("{}  [actions faites : {:?}]", reply.say, reply.actions)
+                };
                 self.history.push(Turn {
                     user: text.to_string(),
-                    ouro: reply.say.clone(),
+                    ouro,
                 });
                 while self.history.len() > self.cfg.history {
                     self.history.remove(0);
@@ -607,6 +668,15 @@ impl Ouro {
     fn locate(&self, name: &str) -> Located {
         let app = apps::find_scored(name);
         if let Some((s, f)) = &app {
+            if *s >= 90 {
+                return Located::App(f.clone());
+            }
+        }
+        // "Ouvre YouTube" is the website, not a folder that happens to be named so.
+        if let Some(url) = apps::site(name) {
+            return Located::App(apps::Found::Command(url.to_string()));
+        }
+        if let Some((s, f)) = &app {
             if *s >= 70 {
                 return Located::App(f.clone());
             }
@@ -619,7 +689,10 @@ impl Ouro {
                 return Located::App(f);
             }
         }
-        match files::search(name, files::Kind::Any) {
+        // On the disks, only what one launches by name: a shortcut or program,
+        // or something whose name is exactly the one said — never a source
+        // folder deep inside a project.
+        match files::search_launchable(name) {
             files::Search::Found(v) => return Located::Path(v[0].clone()),
             files::Search::NotReady => return Located::NotReady,
             files::Search::None => {}
@@ -672,6 +745,7 @@ impl Ouro {
         log::line(&format!("exécute : {a:?}"));
         let note: Option<String> = match a {
             Action::OpenApp { name } => match self.locate(&name) {
+                Located::App(apps::Found::Command(c)) if c.starts_with("http") => open_url(&c),
                 Located::App(f) => apps::open(&f)
                     .err()
                     .map(|e| format!("{name} ne s'ouvre pas : {e}")),
@@ -690,17 +764,15 @@ impl Ouro {
             },
             Action::OpenUrl { url } => {
                 if url.starts_with("http://") || url.starts_with("https://") {
-                    apps::open_target(&url).err().map(|e| e.to_string())
+                    open_url(&url)
                 } else {
                     Some("Cette adresse ne me paraît pas valide.".into())
                 }
             }
-            Action::SearchWeb { query } => apps::open_target(&format!(
+            Action::SearchWeb { query } => open_url(&format!(
                 "https://www.google.com/search?q={}",
                 url_encode(&query)
-            ))
-            .err()
-            .map(|e| e.to_string()),
+            )),
             Action::OpenFile { query } => match files::search(&query, files::Kind::Any) {
                 files::Search::NotReady => Some(NOT_READY.into()),
                 files::Search::None => Some(format!(

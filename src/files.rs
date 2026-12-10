@@ -300,6 +300,36 @@ pub fn search_scored(query: &str, kind: Kind) -> Option<Vec<(i32, PathBuf)>> {
     Some(best.into_iter().take(5).map(|(_, _, p)| (top, p)).collect())
 }
 
+/// What "lance <name>" may open from the disks: shortcuts and programs that
+/// match, or anything named exactly so, not buried in a project's sources.
+pub fn search_launchable(query: &str) -> Search {
+    let pick = || -> Option<Vec<PathBuf>> {
+        let v = search_scored(query, Kind::Any)?;
+        Some(
+            v.into_iter()
+                .filter(|(s, p)| {
+                    let launch = matches!(ext_of(p).as_str(), "lnk" | "url") || is_program(p);
+                    let exact = *s >= 30;
+                    let shallow = p.components().count() <= 5;
+                    (launch && *s >= 10) || (exact && shallow)
+                })
+                .map(|(_, p)| p)
+                .collect(),
+        )
+    };
+    match pick() {
+        None => Search::NotReady,
+        Some(v) if !v.is_empty() => Search::Found(v),
+        Some(_) => {
+            refresh();
+            match pick() {
+                Some(v) if !v.is_empty() => Search::Found(v),
+                _ => Search::None,
+            }
+        }
+    }
+}
+
 /// Best matches; if nothing matches, the disks are read again once.
 pub fn search(query: &str, kind: Kind) -> Search {
     match search_scored(query, kind) {

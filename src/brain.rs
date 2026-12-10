@@ -108,7 +108,11 @@ et Ouro exécute les actions. Actions possibles :
   cherche lui-même dans le menu Démarrer, les projets et tous les disques. Ne
   dis jamais que tu ne connais pas un logiciel : envoie open_app avec le nom
   entendu, Ouro dira s'il ne trouve rien.
-- {{"type":"open_url","url":"https://..."}}
+- {{"type":"open_url","url":"https://..."}}  pour tout SITE WEB : YouTube, Gmail,
+  Netflix, ChatGPT, Facebook, WhatsApp… sont des sites, pas des applications ni
+  des projets : « ouvre YouTube » = open_url https://www.youtube.com.
+  « Mets / cherche X sur YouTube » = open_url
+  https://www.youtube.com/results?search_query=X (mots séparés par des +).
 - {{"type":"search_web","query":"..."}}
 - {{"type":"open_file","query":"mots du nom du fichier"}}
 - {{"type":"slideshow","query":"mots du nom du PowerPoint","on_snap":false}}
@@ -138,6 +142,24 @@ Règles :
   destructrice (suppression, formatage) sauf demande explicite et précise.
 - Pour une simple question, réponds dans "say" avec "actions": [].
 - N'invente jamais un résultat que tu ne connais pas.
+- Réfléchis à ce que l'utilisateur veut vraiment, comme le ferait un assistant
+  humain : la transcription de sa voix peut être imparfaite (« de bouverie de
+  YouTube » veut sans doute dire « ouvre YouTube ») ; « sans YouTube X »
+  ou « son YouTube X » veut dire « dans YouTube, X » ; devine le sens le plus
+  probable plutôt que de répéter des mots incompris. Un projet n'est concerné
+  que si l'utilisateur dit « projet » ou nomme un de ses projets listés plus bas.
+- Si la demande est vraiment ambiguë, pose une courte question dans "say".
+- Tiens compte du contexte : les échanges récents (avec les actions que tu as
+  faites) et les fenêtres ouvertes. Si YouTube vient d'être ouvert ou est à
+  l'écran et que l'utilisateur dit « mets X », « cherche X », « dans YouTube X »,
+  « non, plutôt X », c'est une recherche SUR YouTube : open_url
+  https://www.youtube.com/results?search_query=X — jamais une recherche Google.
+  Même logique pour un autre site ouvert (Netflix, Gmail, GitHub…).
+- Un site déjà ouvert n'est pas rouvert : Ouro réutilise l'onglet existant, tu
+  peux donc envoyer open_url sans crainte de doublon.
+- Tu n'es pas limité aux commandes : tu peux discuter, donner ton avis,
+  expliquer, plaisanter, comme un vrai compagnon. Ne dis jamais que tu ne peux
+  pas discuter.
 
 Date et heure : {now}.
 Projets de l'utilisateur : {projects}.
@@ -164,6 +186,18 @@ Ce que tu sais durablement de l'utilisateur (sers-t'en quand c'est utile) :
 
 fn user_prompt(history: &[Turn], text: &str) -> String {
     let mut s = String::new();
+    let open: Vec<String> = crate::desktop::titles()
+        .into_iter()
+        .take(15)
+        .map(|t| t.chars().take(70).collect())
+        .collect();
+    if !open.is_empty() {
+        s.push_str("Fenêtres ouvertes à l'écran (pour un navigateur, son onglet actif) :\n");
+        for t in open {
+            s.push_str(&format!("- {t}\n"));
+        }
+        s.push('\n');
+    }
     if !history.is_empty() {
         s.push_str("Échanges récents :\n");
         for t in history {
@@ -242,7 +276,7 @@ fn ask_openai_compatible(
     }
     // Reasoning models answer much sooner when told not to think at length.
     if base.contains("groq.com") && model.contains("gpt-oss") {
-        body["reasoning_effort"] = serde_json::json!("low");
+        body["reasoning_effort"] = serde_json::json!("medium");
     }
     let mut req = ureq::post(&url).timeout(Duration::from_secs(90));
     if !key.is_empty() {

@@ -75,14 +75,26 @@ impl Piper {
     fn start(model: &Path, rate: f64) -> Result<Self> {
         let out_dir = piper_dir().join("tmp");
         std::fs::create_dir_all(&out_dir)?;
-        // length_scale > 1 is slower; speaking_rate 1.05 → a touch quicker.
+        // length_scale > 1 is slower. Piper's natural pace is already right:
+        // only a clearly different speaking_rate changes it.
+        let rate = if (rate - 1.0).abs() < 0.1 { 1.0 } else { rate };
         let scale = format!("{:.2}", 1.0 / rate.clamp(0.5, 2.0));
         let mut child = Command::new(piper_exe())
             .arg("--model")
             .arg(model)
             .arg("--output_dir")
             .arg(&out_dir)
-            .args(["--length_scale", &scale, "--sentence_silence", "0.1"])
+            // More variation in tone and rhythm than Piper's defaults
+            // (0.667 / 0.8): less flat, more like someone talking.
+            .args([
+                "--length_scale",
+                &scale,
+                "--noise_scale",
+                "0.8",
+                "--noise_w",
+                "1.0",
+            ])
+            .args(["--sentence_silence", "0.3"])
             .current_dir(piper_exe().parent().unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
