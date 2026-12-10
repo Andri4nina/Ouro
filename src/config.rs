@@ -30,7 +30,12 @@ impl Default for Provider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// "piper" (natural voice, in .ouro\piper) or "windows".
+    pub voice_engine: String,
+    /// Piper voice: the name of a .onnx file in .ouro\piper (fr_FR-tom-medium…).
+    pub piper_voice: String,
     /// Windows voice to speak with (part of its name): Paul, Julie, Hortense.
+    /// Also the fallback when Piper is missing or fails.
     pub voice: String,
     /// 1.0 is Windows' normal pace.
     pub speaking_rate: f64,
@@ -67,7 +72,7 @@ impl Default for Config {
         );
         providers.insert(
             "groq".into(),
-            p("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+            p("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
         );
         providers.insert(
             "openrouter".into(),
@@ -82,6 +87,8 @@ impl Default for Config {
         );
         providers.insert("ollama".into(), p("http://localhost:11434/v1", "llama3.1"));
         Self {
+            voice_engine: "piper".into(),
+            piper_voice: "fr_FR-tom-medium".into(),
             voice: "Paul".into(),
             speaking_rate: 1.05,
             brain: "groq".into(),

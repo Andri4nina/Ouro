@@ -47,9 +47,32 @@ fn main() {
         Some("--install") => return install(),
         Some("--uninstall") => return uninstall(),
         Some("--check") => return check(),
+        Some("--ask") => {
+            // Ask the brain in writing; prints its answer and actions, runs nothing.
+            let cfg = config::load();
+            let names: Vec<String> = projects::list(&cfg.project_dirs)
+                .iter()
+                .map(|p| projects::name(p))
+                .collect();
+            let t = Instant::now();
+            match brain::ask(&cfg, &names, &[], &args[1..].join(" ")) {
+                Ok(r) => println!(
+                    "({} ms) dit : {}\nactions : {:?}",
+                    t.elapsed().as_millis(),
+                    r.say,
+                    r.actions
+                ),
+                Err(e) => println!("erreur : {e:#}"),
+            }
+            return;
+        }
         Some("--slide") => {
             let to = args.get(1).map(String::as_str).unwrap_or("next");
-            println!("diaporama ouvert : {} ; {to} : {}", slides::running(), slides::go(to));
+            println!(
+                "diaporama ouvert : {} ; {to} : {}",
+                slides::running(),
+                slides::go(to)
+            );
             return;
         }
         Some("--find") => {
@@ -85,7 +108,7 @@ fn main() {
         }
         Some("--say") => {
             let cfg = config::load();
-            let v = voice::Voice::new(&cfg.voice, cfg.speaking_rate).expect("voix");
+            let v = voice::Voice::new(&cfg).expect("voix");
             let _ = v.say(&args[1..].join(" "));
             return;
         }
@@ -133,7 +156,7 @@ struct Ouro {
 impl Ouro {
     fn new(rx: Receiver<Event>, tx: Sender<Event>, ui: EventLoopProxy<Ui>) -> Self {
         let cfg = config::load();
-        let voice = match voice::Voice::new(&cfg.voice, cfg.speaking_rate) {
+        let voice = match voice::Voice::new(&cfg) {
             Ok(v) => Some(v),
             Err(e) => {
                 log::line(&format!("voix indisponible : {e}"));
@@ -734,7 +757,7 @@ fn single_instance() -> bool {
 fn check() {
     let cfg = config::load();
     println!("Configuration : {}", config::path().display());
-    match voice::Voice::new(&cfg.voice, cfg.speaking_rate) {
+    match voice::Voice::new(&cfg) {
         Ok(v) => println!("[ok] voix : {}", v.name()),
         Err(e) => println!("[!!] voix : {e}"),
     }

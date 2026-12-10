@@ -1,20 +1,101 @@
-//! Ouro's voice: Windows' own French speech synthesis (WinRT), offline.
+//! Ouro's voice.
 //!
-//! The voice is chosen by name from config ("Paul" by default, the French male
-//! voice shipped with Windows). Speaking is synchronous: `say` returns once the
-//! sentence has finished playing, so the listener can be paused around it and
-//! Ouro never hears himself.
+//! - **Piper** (default when installed): a natural neural French voice, offline,
+//!   in `%USERPROFILE%\.ouro\piper`. Piper stays running so the voice is loaded
+//!   once; answers are cut into sentences, so the first one is played while
+//!   the next ones are being made.
+//! - **Windows** (fallback): the system voice named in config ("Paul").
+//!
+//! Speaking is synchronous: `say` returns once everything has been played, so
+//! the ears can be muted around it and Ouro never hears himself.
 
+use crate::config::Config;
+use crate::ears::Hidden;
 use anyhow::{anyhow, Result};
-use std::sync::mpsc;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Mutex};
 use windows::core::HSTRING;
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::MediaPlayer;
 use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 
 pub struct Voice {
-    synth: SpeechSynthesizer,
+    synth: Option<SpeechSynthesizer>,
     player: MediaPlayer,
+    piper: Option<Mutex<Option<Piper>>>,
+    piper_cfg: Option<(PathBuf, f64)>,
+}
+
+struct Piper {
+    child: Child,
+    stdin: ChildStdin,
+    out: BufReader<ChildStdout>,
+}
+
+pub fn piper_dir() -> PathBuf {
+    crate::config::home().join("piper")
+}
+
+fn piper_exe() -> PathBuf {
+    piper_dir().join("piper").join("piper.exe")
+}
+
+/// The model file for a Piper voice name, if it is installed.
+pub fn piper_model(name: &str) -> Option<PathBuf> {
+    let m = piper_dir().join(format!("{name}.onnx"));
+    (m.exists() && piper_exe().exists()).then_some(m)
+}
+
+impl Piper {
+    fn start(model: &Path, rate: f64) -> Result<Self> {
+        let out_dir = piper_dir().join("tmp");
+        std::fs::create_dir_all(&out_dir)?;
+        // length_scale > 1 is slower; speaking_rate 1.05 → a touch quicker.
+        let scale = format!("{:.2}", 1.0 / rate.clamp(0.5, 2.0));
+        let mut child = Command::new(piper_exe())
+            .arg("--model")
+            .arg(model)
+            .arg("--output_dir")
+            .arg(&out_dir)
+            .args(["--length_scale", &scale, "--sentence_silence", "0.1"])
+            .current_dir(piper_exe().parent().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags_hidden()
+            .spawn()?;
+        let stdin = child.stdin.take().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Ok(Self { child, stdin, out })
+    }
+
+    /// Queue sentences; Piper works through them in order.
+    fn send(&mut self, sentences: &[String]) -> Result<()> {
+        for s in sentences {
+            self.stdin
+                .write_all(s.replace(['\n', '\r'], " ").as_bytes())?;
+            self.stdin.write_all(b"\n")?;
+        }
+        self.stdin.flush()?;
+        Ok(())
+    }
+
+    /// The wav file of the next sentence.
+    fn next_file(&mut self) -> Result<PathBuf> {
+        let mut line = String::new();
+        if self.out.read_line(&mut line)? == 0 {
+            return Err(anyhow!("piper s'est arrêté"));
+        }
+        Ok(PathBuf::from(line.trim()))
+    }
+}
+
+impl Drop for Piper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
 }
 
 fn pick(name: &str) -> Option<VoiceInformation> {
@@ -35,33 +116,109 @@ fn pick(name: &str) -> Option<VoiceInformation> {
 }
 
 impl Voice {
-    pub fn new(name: &str, rate: f64) -> Result<Self> {
-        let synth = SpeechSynthesizer::new()?;
-        let v = pick(name).ok_or_else(|| anyhow!("aucune voix française installée"))?;
-        synth.SetVoice(&v)?;
-        // 1.0 is Windows' normal pace; a touch quicker sounds less robotic.
-        synth.Options()?.SetSpeakingRate(rate)?;
-        let player = MediaPlayer::new()?;
-        Ok(Self { synth, player })
+    pub fn new(cfg: &Config) -> Result<Self> {
+        let synth = match pick(&cfg.voice) {
+            Some(v) => {
+                let s = SpeechSynthesizer::new()?;
+                s.SetVoice(&v)?;
+                s.Options()?.SetSpeakingRate(cfg.speaking_rate)?;
+                Some(s)
+            }
+            None => None,
+        };
+        let piper_cfg = if cfg.voice_engine.eq_ignore_ascii_case("piper") {
+            piper_model(&cfg.piper_voice).map(|m| (m, cfg.speaking_rate))
+        } else {
+            None
+        };
+        if synth.is_none() && piper_cfg.is_none() {
+            return Err(anyhow!("aucune voix française disponible"));
+        }
+        let piper = piper_cfg.as_ref().map(|(m, r)| {
+            // Started now, so the voice is loaded before the first answer.
+            Mutex::new(
+                Piper::start(m, *r)
+                    .map_err(|e| crate::log::line(&format!("piper : {e}")))
+                    .ok(),
+            )
+        });
+        Ok(Self {
+            synth,
+            player: MediaPlayer::new()?,
+            piper,
+            piper_cfg,
+        })
     }
 
     pub fn name(&self) -> String {
+        if let Some((m, _)) = &self.piper_cfg {
+            return format!(
+                "Piper {}",
+                m.file_stem().unwrap_or_default().to_string_lossy()
+            );
+        }
         self.synth
-            .Voice()
-            .and_then(|v| v.DisplayName())
+            .as_ref()
+            .and_then(|s| s.Voice().ok())
+            .and_then(|v| v.DisplayName().ok())
             .map(|s| s.to_string_lossy())
             .unwrap_or_default()
     }
 
-    /// Say one sentence and wait until it has been played.
+    /// Say something and wait until it has all been played.
     pub fn say(&self, text: &str) -> Result<()> {
         let text = clean(text);
         if text.is_empty() {
             return Ok(());
         }
-        let stream = self
+        if self.piper.is_some() {
+            match self.say_piper(&text) {
+                Ok(()) => return Ok(()),
+                Err(e) => crate::log::line(&format!("piper : {e} — voix Windows")),
+            }
+        }
+        self.say_windows(&text)
+    }
+
+    fn say_piper(&self, text: &str) -> Result<()> {
+        let lock = self.piper.as_ref().unwrap();
+        let mut guard = lock.lock().unwrap();
+        if guard.is_none() {
+            let (m, r) = self.piper_cfg.as_ref().unwrap();
+            *guard = Some(Piper::start(m, *r)?);
+        }
+        let sentences = sentences(text);
+        let result = (|| {
+            let p = guard.as_mut().unwrap();
+            p.send(&sentences)?;
+            for _ in &sentences {
+                let wav = p.next_file()?;
+                self.play_file(&wav);
+                let _ = std::fs::remove_file(&wav);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            *guard = None; // restarted on the next sentence
+        }
+        result
+    }
+
+    fn play_file(&self, wav: &Path) {
+        use windows::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT, SND_SYNC};
+        let path = HSTRING::from(wav.as_os_str());
+        unsafe {
+            let _ = PlaySoundW(&path, None, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
+        }
+    }
+
+    fn say_windows(&self, text: &str) -> Result<()> {
+        let synth = self
             .synth
-            .SynthesizeTextToStreamAsync(&HSTRING::from(text.as_str()))?
+            .as_ref()
+            .ok_or_else(|| anyhow!("pas de voix Windows"))?;
+        let stream = synth
+            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
             .join()?;
         let content_type = stream.ContentType()?;
         let source = MediaSource::CreateFromStream(&stream, &content_type)?;
@@ -90,6 +247,37 @@ impl Voice {
     }
 }
 
+/// Cut a text into sentences, merging fragments too short to stand alone.
+pub fn sentences(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        cur.push(c);
+        let end = matches!(c, '.' | '!' | '?' | '…')
+            && chars.get(i + 1).map_or(true, |n| n.is_whitespace());
+        if end {
+            let s = cur.trim().to_string();
+            cur.clear();
+            if s.is_empty() {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.chars().count() < 12 => {
+                    last.push(' ');
+                    last.push_str(&s);
+                }
+                _ => out.push(s),
+            }
+        }
+    }
+    let rest = cur.trim();
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
 /// What a model writes is not always what should be read aloud.
 pub fn clean(text: &str) -> String {
     let mut s = text.replace(['*', '#', '`', '_', '>'], " ");
@@ -116,7 +304,7 @@ pub fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
 
     #[test]
     fn never_says_jarvis_and_drops_markup() {
@@ -125,5 +313,18 @@ mod tests {
             "Bonjour , je suis Ouro."
         );
         assert_eq!(clean("Voir https://x.com ici"), "Voir ici");
+    }
+
+    #[test]
+    fn text_is_cut_into_sentences() {
+        assert_eq!(
+            sentences("Oui, patron. J'ouvre Word. Autre chose ?"),
+            vec!["Oui, patron.", "J'ouvre Word.", "Autre chose ?"]
+        );
+        assert_eq!(sentences("Version 2.5 prête"), vec!["Version 2.5 prête"]);
+        assert_eq!(
+            sentences("Bien. Le diaporama est prêt !"),
+            vec!["Bien. Le diaporama est prêt !"]
+        );
     }
 }

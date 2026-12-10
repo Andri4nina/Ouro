@@ -80,7 +80,7 @@ démarrage automatique. `ouro --check` dit ce qui marche et ce qui manque.
 
 ## Choisir l'IA
 
-Par défaut Ouro utilise **Groq**, gratuit et rapide (Llama 3.3 70B). Ouvrez la
+Par défaut Ouro utilise **Groq**, gratuit et rapide (GPT-OSS 120B). Ouvrez la
 configuration (clic droit sur la pastille › Configuration, ou
 `%USERPROFILE%\.ouro\config.toml`) et collez votre clé :
 
@@ -89,7 +89,7 @@ brain = "groq"
 
 [providers.groq]
 base_url = "https://api.groq.com/openai/v1"
-model = "llama-3.3-70b-versatile"
+model = "openai/gpt-oss-120b"
 api_key = "votre clé"
 ```
 

@@ -111,6 +111,8 @@ et Ouro exécute les actions. Actions possibles :
   on_snap=true si l'utilisateur veut lancer le diaporama d'un claquement de doigts.
 - {{"type":"open_project","name":"nom du projet","editor":false}}  editor=true pour l'ouvrir dans VS Code
 - {{"type":"run_project","name":"nom du projet"}}  (Ouro trouve la commande de lancement)
+  « lance », « démarre », « exécute », « fais tourner » un projet = run_project ;
+  seul « ouvre » un projet = open_project.
 - {{"type":"run_command","command":"commande PowerShell","description":"ce qu'elle fait, en français"}}
 - {{"type":"lock"}}, {{"type":"shutdown"}}, {{"type":"restart"}}
 - {{"type":"sleep"}}  quand l'utilisateur te dit d'aller dormir
@@ -233,6 +235,10 @@ fn ask_openai_compatible(
     // Groq and OpenAI can be held to valid JSON.
     if base.contains("groq.com") || base.contains("api.openai.com") {
         body["response_format"] = serde_json::json!({"type": "json_object"});
+    }
+    // Reasoning models answer much sooner when told not to think at length.
+    if base.contains("groq.com") && model.contains("gpt-oss") {
+        body["reasoning_effort"] = serde_json::json!("low");
     }
     let mut req = ureq::post(&url).timeout(Duration::from_secs(90));
     if !key.is_empty() {
