@@ -66,6 +66,27 @@ pub enum Action {
         #[serde(default)]
         all: bool,
     },
+    PlayYoutube {
+        query: String,
+    },
+    Weather {
+        #[serde(default)]
+        city: String,
+        #[serde(default)]
+        day: u32,
+    },
+    Mails {
+        #[serde(default)]
+        about: String,
+        #[serde(default)]
+        unread: bool,
+    },
+    Agenda {
+        #[serde(default)]
+        day: u32,
+        #[serde(default)]
+        days: u32,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -113,6 +134,23 @@ et Ouro exécute les actions. Actions possibles :
   des projets : « ouvre YouTube » = open_url https://www.youtube.com.
   « Mets / cherche X sur YouTube » = open_url
   https://www.youtube.com/results?search_query=X (mots séparés par des +).
+- {{"type":"play_youtube","query":"ce qu'il faut jouer"}}  LANCE DIRECTEMENT la
+  première vidéo trouvée : « lance / mets / joue X sur YouTube », « mets-moi
+  littleroot de Pokémon Émeraude », « lance la dernière vidéo de Squeezie ».
+  Écris la recherche comme on la taperait dans YouTube (« pokemon emeraude
+  littleroot theme »). Seul « cherche X sur YouTube » affiche une liste
+  (open_url vers results?search_query=).
+- {{"type":"weather","city":"ville","day":0}}  la météo ; day 0 aujourd'hui, 1 demain.
+  city : la ville dite, sinon celle que tu connais de l'utilisateur (mémoire),
+  sinon laisse "" (Ouro prend celle de la configuration).
+- {{"type":"mails","about":"expéditeur ou sujet","unread":true}}  lit ses derniers
+  mails (lecture seule) : « j'ai des mails ? » → unread true, about "" ;
+  « un mail de la banque ? » → about "banque", unread false.
+- {{"type":"agenda","day":0,"days":1}}  son agenda : aujourd'hui (0,1), demain
+  (1,1), la semaine (0,7).
+  Pour weather, mails et agenda, dis seulement dans "say" que tu regardes
+  (« Je regarde, patron. ») : Ouro te donnera les résultats et tu les
+  résumeras ensuite.
 - {{"type":"search_web","query":"..."}}
 - {{"type":"open_file","query":"mots du nom du fichier"}}
 - {{"type":"slideshow","query":"mots du nom du PowerPoint","on_snap":false}}

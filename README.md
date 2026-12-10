@@ -41,9 +41,26 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   YouTube, dans l'onglet déjà ouvert. Pour cela Ouro donne à l'IA les titres des
   fenêtres ouvertes (l'onglet actif des navigateurs) et ce qu'il vient de faire.
 
-- **Voix** : par défaut **Rémy**, une voix neuronale de Microsoft, la plus
+- **YouTube** : « lance littleroot de Pokémon Émeraude sur YouTube » joue
+  directement la première vidéo trouvée (« cherche … sur YouTube » montre la
+  liste).
+- **Météo** : « quel temps fait-il ? », « il pleut demain ? ». Ville : `city`
+  dans la configuration (ou dites-la). Avec `openweather_key` il passe par
+  OpenWeather, sinon par Open-Meteo, gratuit et sans clé.
+- **Mails** (lecture seule, rien n'est marqué comme lu) : « j'ai des mails ? »,
+  « un mail de la banque ? ». À remplir dans `[mail]` : votre adresse et, pour
+  Gmail, un *mot de passe d'application*
+  (https://myaccount.google.com/apppasswords, la validation en deux étapes doit
+  être active) — jamais votre vrai mot de passe.
+- **Agenda** : « qu'est-ce que j'ai aujourd'hui / demain / cette semaine ? ».
+  Collez dans `calendar_ics` l'adresse secrète iCal de votre agenda (Google
+  Agenda › Paramètres › votre agenda › « Adresse secrète au format iCal »).
+  Les expéditeurs, objets et débuts de mails, et les rendez-vous, sont envoyés à
+  l'IA choisie pour qu'elle vous les résume.
+
+- **Voix** : par défaut **Vivienne**, une voix neuronale de Microsoft, la plus
   humaine (gratuite, par Internet, via le module Python `edge-tts`). Aussi
-  **Vivienne** (femme), et hors ligne les voix Piper **Tom** et **Siwis**
+  **Rémy** (homme), et hors ligne les voix Piper **Tom** et **Siwis**
   (`%USERPROFILE%\.ouro\piper`) ou **Paul** (Windows). « Ouro, prends la voix
   Vivienne », « prends la voix Tom », « change de voix » (passe à la suivante
   pour comparer). Sans Internet, Rémy et Vivienne laissent la place à Piper.

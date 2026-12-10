@@ -53,8 +53,42 @@ pub struct Config {
     /// How sure the offline recogniser must be that it heard "Ouro" (0-3:
     /// rejected, low, medium, high). 2 = medium.
     pub wake_confidence: i32,
+    /// Your town, for the weather ("Antananarivo", "Paris"…).
+    pub city: String,
+    /// OpenWeather key (free on https://openweathermap.org/api). Empty:
+    /// Open-Meteo is used instead, free and without a key.
+    pub openweather_key: String,
+    /// Your calendar's secret iCal address, read only. Google Agenda:
+    /// Paramètres › (ton agenda) › « Adresse secrète au format iCal ».
+    pub calendar_ics: String,
     /// Other AIs, all through the OpenAI-compatible API.
     pub providers: BTreeMap<String, Provider>,
+    /// Your mailbox, read only (IMAP).
+    pub mail: Mail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mail {
+    /// imap.gmail.com for Gmail, outlook.office365.com for Outlook/Hotmail.
+    pub imap_host: String,
+    pub imap_port: u16,
+    /// Your address.
+    pub user: String,
+    /// Gmail: an « mot de passe d'application » (https://myaccount.google.com/apppasswords),
+    /// never your real password.
+    pub app_password: String,
+}
+
+impl Default for Mail {
+    fn default() -> Self {
+        Self {
+            imap_host: "imap.gmail.com".into(),
+            imap_port: 993,
+            user: String::new(),
+            app_password: String::new(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -96,13 +130,17 @@ impl Default for Config {
                 "piper"
             }
             .into(),
-            edge_voice: "remy".into(),
+            edge_voice: "vivienne".into(),
             piper_voice: "fr_FR-tom-medium".into(),
             voice: "Paul".into(),
             speaking_rate: 1.05,
             brain: "groq".into(),
             stt_model: "whisper-large-v3-turbo".into(),
             history: 20,
+            city: String::new(),
+            openweather_key: String::new(),
+            calendar_ics: String::new(),
+            mail: Mail::default(),
             project_dirs: [
                 "C:\\Projet",
                 "D:\\Projet",
@@ -149,6 +187,16 @@ const HEADER: &str = "\
 #         « :free ») ont aussi des offres gratuites ; Ollama tourne en local.
 #         Tu peux aussi dire : « Ouro, utilise Gemini ».
 # Tu peux ajouter un fournisseur : toute API compatible OpenAI fonctionne.
+#
+# city            : ta ville, pour la météo.
+# openweather_key : clé gratuite sur https://openweathermap.org/api (facultatif :
+#                   sans clé, Ouro utilise Open-Meteo, gratuit et sans compte).
+# calendar_ics    : l'adresse secrète iCal de ton agenda (Google Agenda :
+#                   Paramètres › ton agenda › « Adresse secrète au format iCal »).
+# [mail]          : ta boîte, en lecture seule. Gmail : user = ton adresse,
+#                   app_password = un mot de passe d'application créé sur
+#                   https://myaccount.google.com/apppasswords (jamais ton vrai
+#                   mot de passe).
 # Ne partage jamais ce fichier : il contient tes clés.
 
 ";
@@ -157,10 +205,19 @@ pub fn load() -> Config {
     let p = path();
     match std::fs::read_to_string(&p) {
         Ok(text) => {
-            let mut c: Config = toml::from_str(&text).unwrap_or_else(|e| {
-                crate::log::line(&format!("config illisible ({e}) — valeurs par défaut"));
-                Config::default()
-            });
+            let mut c: Config = match toml::from_str(&text) {
+                Ok(c) => c,
+                Err(e) => {
+                    // Never saved over: the keys in it must not be lost.
+                    crate::log::line(&format!("config illisible ({e}) — valeurs par défaut"));
+                    return Config::default();
+                }
+            };
+            // Settings added since the file was written show up in it, ready
+            // to be filled in (everything already there is kept).
+            if !text.contains("calendar_ics") || !text.contains("[mail]") {
+                let _ = save(&c);
+            }
             // Claude is no longer a brain: an old file is moved to Groq.
             if c.provider().is_none() {
                 c.brain = "groq".into();

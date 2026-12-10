@@ -16,12 +16,15 @@ mod ears;
 mod files;
 mod gestures;
 mod log;
+mod mail;
 mod memory;
 mod projects;
 mod slides;
 mod tray;
 mod voice;
+mod weather;
 mod words;
+mod youtube;
 
 use brain::{Action, Spoken, Turn};
 use ears::Hidden;
@@ -55,6 +58,23 @@ fn main() {
         }
         Some("--windows") => {
             desktop::titles().iter().for_each(|t| println!("{t}"));
+            return;
+        }
+        Some("--try") => {
+            // Try one of the information sources: youtube|weather|mails|agenda <words>.
+            let cfg = config::load();
+            let rest = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
+            let r = match args.get(1).map(String::as_str) {
+                Some("youtube") => youtube::first_video(&rest),
+                Some("weather") => weather::report(&cfg, &rest, 0),
+                Some("mails") => mail::mails(&cfg, &rest, rest.is_empty()),
+                Some("agenda") => mail::agenda(&cfg, 0, 7),
+                _ => Err(anyhow::anyhow!("youtube | weather | mails | agenda")),
+            };
+            match r {
+                Ok(t) => println!("{t}"),
+                Err(e) => println!("erreur : {e:#}"),
+            }
             return;
         }
         Some("--ask") => {
@@ -243,6 +263,8 @@ struct Ouro {
     last_ear_problem: Option<Instant>,
     silent: bool,
     gestures: gestures::Gestures,
+    /// What the last actions found out (weather, mails…), for the AI to tell.
+    found: Vec<String>,
 }
 
 impl Ouro {
@@ -271,6 +293,7 @@ impl Ouro {
             last_ear_problem: None,
             silent: false,
             gestures,
+            found: Vec::new(),
         }
     }
 
@@ -661,6 +684,9 @@ impl Ouro {
                 for a in now {
                     self.execute(a);
                 }
+                if !self.found.is_empty() {
+                    self.tell_found(text);
+                }
                 if !sensitive.is_empty() {
                     let what: Vec<String> = sensitive
                         .iter()
@@ -691,6 +717,35 @@ impl Ouro {
             }
         }
         self.idle_look();
+    }
+
+    /// Have the AI put what the actions found (weather, mails, agenda) into
+    /// a few spoken sentences.
+    fn tell_found(&mut self, asked: &str) {
+        let found = std::mem::take(&mut self.found).join(
+            "
+",
+        );
+        log::line(&format!("résultats : {found}"));
+        self.show(Look::Thinking, "réfléchit");
+        let projects: Vec<String> = Vec::new();
+        let prompt = format!(
+            "[Résultats obtenus par Ouro pour la demande « {asked} »]
+{found}
+             Réponds maintenant à l'utilisateur à partir de ces résultats : une à              quatre phrases parlées, naturelles, l'essentiel d'abord (pas de liste,              pas d'adresse mail complète). \"actions\": []."
+        );
+        match brain::ask(&self.cfg, &projects, &self.history, &prompt) {
+            Ok(r) => {
+                if let Some(last) = self.history.last_mut() {
+                    last.ouro.push_str(&format!(" Puis : {}", r.say));
+                }
+                self.say(&r.say)
+            }
+            Err(e) => {
+                log::line(&format!("résumé : {e:#}"));
+                self.say("Je n'arrive pas à vous résumer cela pour le moment.")
+            }
+        }
     }
 
     /// Find what "lance / ouvre <name>" means, searching wider and wider:
@@ -921,6 +976,49 @@ impl Ouro {
                 } else {
                     None
                 }
+            }
+            Action::PlayYoutube { query } => match youtube::first_video(&query) {
+                Ok(url) => {
+                    log::line(&format!("youtube : {query} → {url}"));
+                    open_url(&url)
+                }
+                Err(e) => {
+                    log::line(&format!("youtube : {e} — liste des résultats"));
+                    open_url(&format!(
+                        "https://www.youtube.com/results?search_query={}",
+                        url_encode(&query)
+                    ))
+                }
+            },
+            Action::Weather { city, day } => {
+                let city = if city.trim().is_empty() {
+                    self.cfg.city.clone()
+                } else {
+                    city
+                };
+                self.found
+                    .push(match weather::report(&self.cfg, &city, day.min(1)) {
+                        Ok(r) => r,
+                        Err(e) => format!("Météo impossible : {e}"),
+                    });
+                None
+            }
+            Action::Mails { about, unread } => {
+                self.show(Look::Thinking, "lit vos mails");
+                self.found
+                    .push(match mail::mails(&self.cfg, &about, unread) {
+                        Ok(r) => r,
+                        Err(e) => format!("Mails impossibles à lire : {e:#}"),
+                    });
+                None
+            }
+            Action::Agenda { day, days } => {
+                self.found
+                    .push(match mail::agenda(&self.cfg, day, days.max(1).min(31)) {
+                        Ok(r) => r,
+                        Err(e) => format!("Agenda impossible à lire : {e:#}"),
+                    });
+                None
             }
             Action::Unknown => None,
         };
