@@ -30,8 +30,11 @@ impl Default for Provider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// "piper" (natural voice, in .ouro\piper) or "windows".
+    /// "edge" (Microsoft's neural voices, the most human, needs Internet),
+    /// "piper" (natural voice offline, in .ouro\piper) or "windows".
     pub voice_engine: String,
+    /// Microsoft voice: remy, vivienne, henri, denise.
+    pub edge_voice: String,
     /// Piper voice: the name of a .onnx file in .ouro\piper (fr_FR-tom-medium…).
     pub piper_voice: String,
     /// Windows voice to speak with (part of its name): Paul, Julie, Hortense.
@@ -87,7 +90,13 @@ impl Default for Config {
         );
         providers.insert("ollama".into(), p("http://localhost:11434/v1", "llama3.1"));
         Self {
-            voice_engine: "piper".into(),
+            voice_engine: if crate::voice::edge_available() {
+                "edge"
+            } else {
+                "piper"
+            }
+            .into(),
+            edge_voice: "remy".into(),
             piper_voice: "fr_FR-tom-medium".into(),
             voice: "Paul".into(),
             speaking_rate: 1.05,

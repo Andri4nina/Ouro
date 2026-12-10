@@ -41,11 +41,15 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   YouTube, dans l'onglet déjà ouvert. Pour cela Ouro donne à l'IA les titres des
   fenêtres ouvertes (l'onglet actif des navigateurs) et ce qu'il vient de faire.
 
-- **Voix** : Piper, une voix naturelle hors ligne (`%USERPROFILE%\.ouro\piper`).
-  Tom (homme) par défaut, Siwis (femme) aussi installée. « Ouro, prends la voix
-  Siwis », « change de voix » (passe à la suivante pour comparer), « prends la
-  voix Paul » (la voix Windows). Le choix est gardé dans la configuration
-  (`voice_engine`, `piper_voice`).
+- **Voix** : par défaut **Rémy**, une voix neuronale de Microsoft, la plus
+  humaine (gratuite, par Internet, via le module Python `edge-tts`). Aussi
+  **Vivienne** (femme), et hors ligne les voix Piper **Tom** et **Siwis**
+  (`%USERPROFILE%\.ouro\piper`) ou **Paul** (Windows). « Ouro, prends la voix
+  Vivienne », « prends la voix Tom », « change de voix » (passe à la suivante
+  pour comparer). Sans Internet, Rémy et Vivienne laissent la place à Piper.
+  Le choix est gardé dans la configuration (`voice_engine`, `edge_voice`,
+  `piper_voice`). Installation de la voix Microsoft :
+  `%USERPROFILE%\.ouro\gestes\Scripts\python -m pip install edge-tts`.
 
 - **Mémoire** : « retiens que je présente le master lundi », « oublie ça ».
   Ces faits sont gardés dans `%USERPROFILE%\.ouro\memoire.txt` (clic droit sur la

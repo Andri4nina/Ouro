@@ -1,13 +1,15 @@
-//! Ouro's voice.
+//! Ouro's voice, by order of preference set in config (`voice_engine`):
 //!
-//! - **Piper** (default when installed): a natural neural French voice, offline,
-//!   in `%USERPROFILE%\.ouro\piper`. Piper stays running so the voice is loaded
-//!   once; answers are cut into sentences, so the first one is played while
-//!   the next ones are being made.
-//! - **Windows** (fallback): the system voice named in config ("Paul").
+//! - **edge**: Microsoft's neural voices (Rémy, Vivienne…) — the most human,
+//!   free, over the Internet, through a small Python helper (edge-tts).
+//! - **piper**: a neural French voice offline, in `%USERPROFILE%\.ouro\piper`.
+//! - **windows**: the system voice named in config ("Paul").
 //!
-//! Speaking is synchronous: `say` returns once everything has been played, so
-//! the ears can be muted around it and Ouro never hears himself.
+//! Each one falls back to the next if it fails (no Internet → Piper → Paul).
+//! The helpers stay running, and answers are cut into sentences: the first
+//! one plays while the next ones are being made. Speaking is synchronous:
+//! `say` returns once everything has been played, so the ears can be muted
+//! around it and Ouro never hears himself.
 
 use crate::config::Config;
 use crate::ears::Hidden;
@@ -17,18 +19,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use windows::core::HSTRING;
+use windows::Foundation::Uri;
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::MediaPlayer;
 use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 
+/// Microsoft voices by short spoken name.
+pub const EDGE_VOICES: &[(&str, &str)] = &[
+    ("remy", "fr-FR-RemyMultilingualNeural"),
+    ("vivienne", "fr-FR-VivienneMultilingualNeural"),
+    ("henri", "fr-FR-HenriNeural"),
+    ("denise", "fr-FR-DeniseNeural"),
+];
+
+const SCRIPT: &str = include_str!("../voix/ouro_voix.py");
+
+#[derive(Clone)]
+enum Spec {
+    Edge { voice: String, rate: f64 },
+    Piper { model: PathBuf, rate: f64 },
+}
+
+impl Spec {
+    fn label(&self) -> String {
+        match self {
+            Spec::Edge { voice, .. } => format!("Microsoft {voice}"),
+            Spec::Piper { model, .. } => format!(
+                "Piper {}",
+                model.file_stem().unwrap_or_default().to_string_lossy()
+            ),
+        }
+    }
+}
+
+struct Engine {
+    spec: Spec,
+    helper: Mutex<Option<Helper>>,
+}
+
 pub struct Voice {
     synth: Option<SpeechSynthesizer>,
     player: MediaPlayer,
-    piper: Option<Mutex<Option<Piper>>>,
-    piper_cfg: Option<(PathBuf, f64)>,
+    engines: Vec<Engine>,
 }
 
-struct Piper {
+/// A helper process: one sentence per line in, one audio file path per line out.
+struct Helper {
     child: Child,
     stdin: ChildStdin,
     out: BufReader<ChildStdout>,
@@ -40,6 +76,34 @@ pub fn piper_dir() -> PathBuf {
 
 fn piper_exe() -> PathBuf {
     piper_dir().join("piper").join("piper.exe")
+}
+
+/// The Python of Ouro's venv (shared with the gesture helper).
+fn venv_python() -> PathBuf {
+    crate::config::home()
+        .join("gestes")
+        .join("Scripts")
+        .join("python.exe")
+}
+
+/// Is the Microsoft voice helper installed (edge-tts in the venv)?
+pub fn edge_available() -> bool {
+    venv_python().exists()
+        && crate::config::home()
+            .join("gestes")
+            .join("Lib")
+            .join("site-packages")
+            .join("edge_tts")
+            .is_dir()
+}
+
+/// The full Microsoft name of a voice ("remy" → fr-FR-RemyMultilingualNeural).
+pub fn edge_voice(name: &str) -> Option<&'static str> {
+    let n = crate::words::fold(name);
+    EDGE_VOICES
+        .iter()
+        .find(|(k, full)| *k == n || crate::words::fold(full) == n)
+        .map(|(_, f)| *f)
 }
 
 /// Installed Piper voices, by file name (fr_FR-tom-medium…).
@@ -71,42 +135,80 @@ pub fn piper_model(name: &str) -> Option<PathBuf> {
     (m.exists() && piper_exe().exists()).then_some(m)
 }
 
-impl Piper {
-    fn start(model: &Path, rate: f64) -> Result<Self> {
-        let out_dir = piper_dir().join("tmp");
-        std::fs::create_dir_all(&out_dir)?;
-        // length_scale > 1 is slower. Piper's natural pace is already right:
-        // only a clearly different speaking_rate changes it.
-        let rate = if (rate - 1.0).abs() < 0.1 { 1.0 } else { rate };
-        let scale = format!("{:.2}", 1.0 / rate.clamp(0.5, 2.0));
-        let mut child = Command::new(piper_exe())
-            .arg("--model")
-            .arg(model)
-            .arg("--output_dir")
-            .arg(&out_dir)
-            // More variation in tone and rhythm than Piper's defaults
-            // (0.667 / 0.8): less flat, more like someone talking.
-            .args([
-                "--length_scale",
-                &scale,
-                "--noise_scale",
-                "0.8",
-                "--noise_w",
-                "1.0",
-            ])
-            .args(["--sentence_silence", "0.3"])
-            .current_dir(piper_exe().parent().unwrap())
+impl Helper {
+    fn start(spec: &Spec) -> Result<Self> {
+        let mut cmd = match spec {
+            Spec::Piper { model, rate } => {
+                let out_dir = piper_dir().join("tmp");
+                std::fs::create_dir_all(&out_dir)?;
+                // length_scale > 1 is slower. Piper's natural pace is already
+                // right: only a clearly different speaking_rate changes it.
+                let rate = if (rate - 1.0).abs() < 0.1 { 1.0 } else { *rate };
+                let scale = format!("{:.2}", 1.0 / rate.clamp(0.5, 2.0));
+                let mut c = Command::new(piper_exe());
+                c.arg("--model")
+                    .arg(model)
+                    .arg("--output_dir")
+                    .arg(&out_dir)
+                    // More variation in tone and rhythm than Piper's
+                    // defaults (0.667 / 0.8): less flat.
+                    .args([
+                        "--length_scale",
+                        &scale,
+                        "--noise_scale",
+                        "0.8",
+                        "--noise_w",
+                        "1.0",
+                    ])
+                    .args(["--sentence_silence", "0.3"])
+                    .current_dir(piper_exe().parent().unwrap());
+                c
+            }
+            Spec::Edge { voice, rate } => {
+                let dir = crate::config::home().join("edge");
+                std::fs::create_dir_all(&dir)?;
+                let script = dir.join("ouro_voix.py");
+                if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
+                    std::fs::write(&script, SCRIPT)?;
+                }
+                // Sentences left over from last time (a file still being
+                // played can't be deleted at once).
+                if let Ok(rd) = std::fs::read_dir(dir.join("tmp")) {
+                    rd.flatten().for_each(|e| {
+                        let _ = std::fs::remove_file(e.path());
+                    });
+                }
+                let pct = ((rate - 1.0) * 100.0).round() as i32;
+                let mut c = Command::new(venv_python());
+                c.arg("-I")
+                    .arg(&script)
+                    .arg(voice)
+                    .arg(format!("{pct:+}%"))
+                    .arg(dir.join("tmp"))
+                    .current_dir(&dir);
+                c
+            }
+        };
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .creation_flags_hidden()
             .spawn()?;
         let stdin = child.stdin.take().unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        if matches!(spec, Spec::Edge { .. }) {
+            // The Python helper says "ready" once edge-tts is imported.
+            let mut line = String::new();
+            out.read_line(&mut line)?;
+            if line.trim() != "ready" {
+                return Err(anyhow!("la voix Microsoft ne démarre pas"));
+            }
+        }
         Ok(Self { child, stdin, out })
     }
 
-    /// Queue sentences; Piper works through them in order.
+    /// Queue sentences; the helper works through them in order.
     fn send(&mut self, sentences: &[String]) -> Result<()> {
         for s in sentences {
             self.stdin
@@ -117,17 +219,21 @@ impl Piper {
         Ok(())
     }
 
-    /// The wav file of the next sentence.
+    /// The audio file of the next sentence.
     fn next_file(&mut self) -> Result<PathBuf> {
         let mut line = String::new();
         if self.out.read_line(&mut line)? == 0 {
-            return Err(anyhow!("piper s'est arrêté"));
+            return Err(anyhow!("la voix s'est arrêtée"));
         }
-        Ok(PathBuf::from(line.trim()))
+        let line = line.trim();
+        if let Some(e) = line.strip_prefix("ERR ") {
+            return Err(anyhow!("{e}"));
+        }
+        Ok(PathBuf::from(line))
     }
 }
 
-impl Drop for Piper {
+impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
@@ -161,36 +267,59 @@ impl Voice {
             }
             None => None,
         };
-        let piper_cfg = if cfg.voice_engine.eq_ignore_ascii_case("piper") {
-            piper_model(&cfg.piper_voice).map(|m| (m, cfg.speaking_rate))
-        } else {
-            None
-        };
-        if synth.is_none() && piper_cfg.is_none() {
+        let engine = cfg.voice_engine.to_lowercase();
+        let mut specs = Vec::new();
+        if engine == "edge" && edge_available() {
+            let voice = edge_voice(&cfg.edge_voice)
+                .unwrap_or(EDGE_VOICES[0].1)
+                .to_string();
+            specs.push(Spec::Edge {
+                voice,
+                rate: cfg.speaking_rate,
+            });
+        }
+        // Piper is the chosen voice, or the fallback of a Microsoft voice
+        // when the Internet is gone.
+        if engine == "piper" || engine == "edge" {
+            if let Some(model) = piper_model(&cfg.piper_voice) {
+                specs.push(Spec::Piper {
+                    model,
+                    rate: cfg.speaking_rate,
+                });
+            }
+        }
+        if synth.is_none() && specs.is_empty() {
             return Err(anyhow!("aucune voix française disponible"));
         }
-        let piper = piper_cfg.as_ref().map(|(m, r)| {
-            // Started now, so the voice is loaded before the first answer.
-            Mutex::new(
-                Piper::start(m, *r)
-                    .map_err(|e| crate::log::line(&format!("piper : {e}")))
-                    .ok(),
-            )
-        });
+        let engines = specs
+            .into_iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                // The chosen voice is started now, so it is ready for the
+                // first answer; a fallback only when it is needed.
+                let helper = if i == 0 {
+                    Helper::start(&spec)
+                        .map_err(|e| crate::log::line(&format!("{} : {e}", spec.label())))
+                        .ok()
+                } else {
+                    None
+                };
+                Engine {
+                    spec,
+                    helper: Mutex::new(helper),
+                }
+            })
+            .collect();
         Ok(Self {
             synth,
             player: MediaPlayer::new()?,
-            piper,
-            piper_cfg,
+            engines,
         })
     }
 
     pub fn name(&self) -> String {
-        if let Some((m, _)) = &self.piper_cfg {
-            return format!(
-                "Piper {}",
-                m.file_stem().unwrap_or_default().to_string_lossy()
-            );
+        if let Some(e) = self.engines.first() {
+            return e.spec.label();
         }
         self.synth
             .as_ref()
@@ -206,57 +335,69 @@ impl Voice {
         if text.is_empty() {
             return Ok(());
         }
-        if self.piper.is_some() {
-            match self.say_piper(&text) {
+        for e in &self.engines {
+            match self.say_with(e, &text) {
                 Ok(()) => return Ok(()),
-                Err(e) => crate::log::line(&format!("piper : {e} — voix Windows")),
+                Err(err) => {
+                    crate::log::line(&format!("{} : {err} — voix suivante", e.spec.label()))
+                }
             }
         }
         self.say_windows(&text)
     }
 
-    fn say_piper(&self, text: &str) -> Result<()> {
-        let lock = self.piper.as_ref().unwrap();
-        let mut guard = lock.lock().unwrap();
+    fn say_with(&self, engine: &Engine, text: &str) -> Result<()> {
+        let mut guard = engine.helper.lock().unwrap();
         if guard.is_none() {
-            let (m, r) = self.piper_cfg.as_ref().unwrap();
-            *guard = Some(Piper::start(m, *r)?);
+            *guard = Some(Helper::start(&engine.spec)?);
         }
         let sentences = sentences(text);
+        let mut played = 0;
         let result = (|| {
-            let p = guard.as_mut().unwrap();
-            p.send(&sentences)?;
+            let h = guard.as_mut().unwrap();
+            h.send(&sentences)?;
             for _ in &sentences {
-                let wav = p.next_file()?;
-                self.play_file(&wav);
-                let _ = std::fs::remove_file(&wav);
+                let f = h.next_file()?;
+                self.play_file(&f);
+                played += 1;
+                let _ = std::fs::remove_file(&f);
             }
             Ok(())
         })();
         if result.is_err() {
-            *guard = None; // restarted on the next sentence
+            *guard = None; // restarted next time
+            if played > 0 {
+                // Half said already: don't start over with another voice.
+                return Ok(());
+            }
         }
         result
     }
 
-    fn play_file(&self, wav: &Path) {
-        use windows::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT, SND_SYNC};
-        let path = HSTRING::from(wav.as_os_str());
-        unsafe {
-            let _ = PlaySoundW(&path, None, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
+    fn play_file(&self, f: &Path) {
+        let is_wav = f
+            .extension()
+            .map_or(false, |e| e.eq_ignore_ascii_case("wav"));
+        if is_wav {
+            use windows::Win32::Media::Audio::{PlaySoundW, SND_FILENAME, SND_NODEFAULT, SND_SYNC};
+            let path = HSTRING::from(f.as_os_str());
+            unsafe {
+                let _ = PlaySoundW(&path, None, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
+            }
+            return;
+        }
+        let uri = format!("file:///{}", f.to_string_lossy().replace('\\', "/"));
+        let played = (|| -> Result<()> {
+            let source = MediaSource::CreateFromUri(&Uri::CreateUri(&HSTRING::from(uri))?)?;
+            self.play(&source, 60)
+        })();
+        if let Err(e) = played {
+            crate::log::line(&format!("lecture : {e}"));
         }
     }
 
-    fn say_windows(&self, text: &str) -> Result<()> {
-        let synth = self
-            .synth
-            .as_ref()
-            .ok_or_else(|| anyhow!("pas de voix Windows"))?;
-        let stream = synth
-            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
-            .join()?;
-        let content_type = stream.ContentType()?;
-        let source = MediaSource::CreateFromStream(&stream, &content_type)?;
+    /// Play a source and wait for its end (or `limit` seconds at most).
+    fn play(&self, source: &MediaSource, limit: u64) -> Result<()> {
         let (tx, rx) = mpsc::channel::<()>();
         let tx2 = tx.clone();
         let ended = self
@@ -271,14 +412,26 @@ impl Voice {
                 let _ = tx2.send(());
                 Ok(())
             }))?;
-        self.player.SetSource(&source)?;
+        self.player.SetSource(source)?;
         self.player.Play()?;
-        // Generous ceiling: a stuck player must not freeze Ouro forever.
-        let limit = std::time::Duration::from_secs(5 + text.len() as u64 / 8);
-        let _ = rx.recv_timeout(limit);
+        // A stuck player must not freeze Ouro forever.
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(limit));
         let _ = self.player.RemoveMediaEnded(ended);
         let _ = self.player.RemoveMediaFailed(failed);
         Ok(())
+    }
+
+    fn say_windows(&self, text: &str) -> Result<()> {
+        let synth = self
+            .synth
+            .as_ref()
+            .ok_or_else(|| anyhow!("pas de voix Windows"))?;
+        let stream = synth
+            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
+            .join()?;
+        let content_type = stream.ContentType()?;
+        let source = MediaSource::CreateFromStream(&stream, &content_type)?;
+        self.play(&source, 5 + text.len() as u64 / 8)
     }
 }
 

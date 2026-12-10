@@ -199,11 +199,24 @@ fn open_url(url: &str) -> Option<String> {
 
 /// Voices Ouro can switch to by name: the Piper ones, then Windows' Paul.
 fn voice_names() -> Vec<String> {
-    let mut v: Vec<String> = voice::piper_voices()
-        .iter()
-        .map(|p| voice::short_name(p))
-        .collect();
+    let mut v: Vec<String> = Vec::new();
+    if voice::edge_available() {
+        v.extend(
+            voice::EDGE_VOICES
+                .iter()
+                .take(2)
+                .map(|(k, _)| k.to_string()),
+        );
+    }
+    v.extend(voice::piper_voices().iter().map(|p| voice::short_name(p)));
     v.push("paul".into());
+    v
+}
+
+/// The names a voice may be heard as, besides its own ("Viviane", "Rémi").
+fn voice_heard_names() -> Vec<String> {
+    let mut v = voice_names();
+    v.extend(["viviane", "vivianne", "remi", "henri", "denise"].map(String::from));
     v
 }
 
@@ -504,7 +517,7 @@ impl Ouro {
         if let Some(b) = words::brain_switch(&text, &names) {
             return self.set_brain(&b);
         }
-        if let Some(v) = words::voice_switch(&text, &voice_names()) {
+        if let Some(v) = words::voice_switch(&text, &voice_heard_names()) {
             return self.set_voice(&v);
         }
         self.think(&text);
@@ -540,28 +553,46 @@ impl Ouro {
     /// one when `name` is empty — handy to compare them.
     fn set_voice(&mut self, name: &str) {
         let piper = voice::piper_voices();
-        let current = if self.cfg.voice_engine == "piper" {
-            voice::short_name(&self.cfg.piper_voice)
-        } else {
-            "paul".into()
+        let current = match self.cfg.voice_engine.as_str() {
+            "edge" => self.cfg.edge_voice.to_lowercase(),
+            "piper" => voice::short_name(&self.cfg.piper_voice),
+            _ => "paul".into(),
         };
         let all = voice_names();
-        let want = if name.is_empty() {
+        let mut want = if name.is_empty() {
             let i = all.iter().position(|n| *n == current).map_or(0, |i| i + 1);
             all[i % all.len()].clone()
         } else {
-            name.to_lowercase()
+            words::fold(name)
         };
-        if let Some(full) = piper.iter().find(|p| voice::short_name(p) == want) {
+        want = match want.as_str() {
+            "viviane" | "vivianne" => "vivienne".into(),
+            "remi" => "remy".into(),
+            _ => want,
+        };
+        if voice::edge_voice(&want).is_some() && voice::edge_available() {
+            self.cfg.voice_engine = "edge".into();
+            self.cfg.edge_voice = want.clone();
+        } else if let Some(full) = piper.iter().find(|p| voice::short_name(p) == want) {
             self.cfg.voice_engine = "piper".into();
             self.cfg.piper_voice = full.clone();
         } else {
             self.cfg.voice_engine = "windows".into();
+            want = "paul".into();
         }
         let _ = config::save(&self.cfg);
         self.voice = voice::Voice::new(&self.cfg).ok();
+        let shown = match want.as_str() {
+            "remy" => "Rémy".to_string(),
+            w => {
+                let mut c = w.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            }
+        };
         self.say(&format!(
-            "Voici la voix {want}, patron. Elle vous convient ?"
+            "Voici la voix {shown}, patron. Elle vous convient ?"
         ));
     }
 
