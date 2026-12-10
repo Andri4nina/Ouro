@@ -103,7 +103,11 @@ Tu ne touches pas toi-même à l'ordinateur : tu réponds UNIQUEMENT par un obje
 JSON, sans texte autour, de la forme
 {{"say": "ce que tu dis à voix haute", "actions": [ ... ]}}
 et Ouro exécute les actions. Actions possibles :
-- {{"type":"open_app","name":"nom de l'application"}}  (Chrome, Word, Spotify, VS Code, Discord…)
+- {{"type":"open_app","name":"nom tel que dit"}}  pour lancer ou ouvrir N'IMPORTE QUOI
+  par son nom : application, jeu, programme, raccourci, dossier, projet… Ouro
+  cherche lui-même dans le menu Démarrer, les projets et tous les disques. Ne
+  dis jamais que tu ne connais pas un logiciel : envoie open_app avec le nom
+  entendu, Ouro dira s'il ne trouve rien.
 - {{"type":"open_url","url":"https://..."}}
 - {{"type":"search_web","query":"..."}}
 - {{"type":"open_file","query":"mots du nom du fichier"}}

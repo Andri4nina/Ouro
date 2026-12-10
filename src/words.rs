@@ -229,6 +229,28 @@ pub fn brain_switch(text: &str, names: &[String]) -> Option<String> {
         .find(|n| w.iter().any(|x| x == &fold(n)))
 }
 
+/// "prends la voix Siwis", "change de voix" → Some(the name heard, or "" for the next one).
+pub fn voice_switch(text: &str, names: &[String]) -> Option<String> {
+    let t = fold(text);
+    if !t.contains("voix") {
+        return None;
+    }
+    let w = words(text);
+    if let Some(n) = names.iter().find(|n| w.iter().any(|x| x == &fold(n))) {
+        return Some(n.clone());
+    }
+    has_phrase(
+        text,
+        &[
+            "change de voix",
+            "autre voix",
+            "change ta voix",
+            "change la voix",
+        ],
+    )
+    .then(String::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +308,16 @@ mod tests {
             Some("openai")
         );
         assert_eq!(brain_switch("ouvre mistral", &names), None);
+    }
+
+    #[test]
+    fn voice_switching() {
+        let names = vec!["tom".to_string(), "siwis".to_string(), "paul".to_string()];
+        assert_eq!(
+            voice_switch("Ouro, prends la voix Siwis", &names).as_deref(),
+            Some("siwis")
+        );
+        assert_eq!(voice_switch("change de voix", &names).as_deref(), Some(""));
+        assert_eq!(voice_switch("ouvre Siwis", &names), None);
     }
 }

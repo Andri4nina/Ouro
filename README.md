@@ -9,7 +9,12 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
 - **En veille**, il n'écoute que vos mains : **deux claps** le réveillent.
 - **Réveillé**, il vous écoute en français et répond à voix haute.
   « **Va dormir** » (ou « bonne nuit », « mets-toi en veille ») le rendort.
-- **Applications** : « ouvre Word », « lance la calculatrice ».
+- **Lancer n'importe quoi** : « lance Fall Guys », « ouvre Cheat Engine »,
+  « lance xampp ». Rien n'est à déclarer d'avance : il cherche au moment où vous
+  parlez dans le menu Démarrer, vos projets, puis tous vos disques (raccourcis,
+  programmes, dossiers, fichiers). Si rien ne correspond, il relit les disques et
+  le menu Démarrer une fois — ce que vous venez d'installer est trouvé aussi. Un
+  programme trouvé ailleurs que dans le menu Démarrer attend votre « oui ».
 - **Documents** : « ouvre mon rapport de stage » — il cherche sur tous vos disques.
 - **PowerPoint** : « lance ma présentation master » démarre le diaporama en
   plein écran ; « prépare ma présentation master » l'arme, et un
@@ -29,6 +34,12 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   propre fenêtre.
 - **Le reste** : recherche web, sites, verrouiller / éteindre / redémarrer le PC,
   commandes PowerShell.
+
+- **Voix** : Piper, une voix naturelle hors ligne (`%USERPROFILE%\.ouro\piper`).
+  Tom (homme) par défaut, Siwis (femme) aussi installée. « Ouro, prends la voix
+  Siwis », « change de voix » (passe à la suivante pour comparer), « prends la
+  voix Paul » (la voix Windows). Le choix est gardé dans la configuration
+  (`voice_engine`, `piper_voice`).
 
 - **Mémoire** : « retiens que je présente le master lundi », « oublie ça ».
   Ces faits sont gardés dans `%USERPROFILE%\.ouro\memoire.txt` (clic droit sur la

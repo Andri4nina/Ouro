@@ -42,6 +42,29 @@ fn piper_exe() -> PathBuf {
     piper_dir().join("piper").join("piper.exe")
 }
 
+/// Installed Piper voices, by file name (fr_FR-tom-medium…).
+pub fn piper_voices() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(piper_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".onnx")
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The short spoken name of a Piper voice: fr_FR-tom-medium → tom.
+pub fn short_name(voice: &str) -> String {
+    voice.split('-').nth(1).unwrap_or(voice).replace('_', " ")
+}
+
 /// The model file for a Piper voice name, if it is installed.
 pub fn piper_model(name: &str) -> Option<PathBuf> {
     let m = piper_dir().join(format!("{name}.onnx"));

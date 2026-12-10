@@ -91,7 +91,14 @@ fn main() {
                 Some(kind) => {
                     files::start_indexing();
                     loop {
-                        match files::search(&q, kind == "slides") {
+                        match files::search(
+                            &q,
+                            match kind {
+                                "slides" => files::Kind::Slides,
+                                "doc" => files::Kind::Docs,
+                                _ => files::Kind::Any,
+                            },
+                        ) {
                             files::Search::NotReady => {
                                 std::thread::sleep(Duration::from_millis(100))
                             }
@@ -134,6 +141,24 @@ struct Pending {
     actions: Vec<Action>,
     since: Instant,
     asked: u8,
+}
+
+/// Voices Ouro can switch to by name: the Piper ones, then Windows' Paul.
+fn voice_names() -> Vec<String> {
+    let mut v: Vec<String> = voice::piper_voices()
+        .iter()
+        .map(|p| voice::short_name(p))
+        .collect();
+    v.push("paul".into());
+    v
+}
+
+enum Located {
+    App(apps::Found),
+    Project(std::path::PathBuf),
+    Path(std::path::PathBuf),
+    NotReady,
+    Nothing,
 }
 
 struct Ouro {
@@ -425,6 +450,9 @@ impl Ouro {
         if let Some(b) = words::brain_switch(&text, &names) {
             return self.set_brain(&b);
         }
+        if let Some(v) = words::voice_switch(&text, &voice_names()) {
+            return self.set_voice(&v);
+        }
         self.think(&text);
     }
 
@@ -452,6 +480,35 @@ impl Ouro {
         if to == "end" {
             self.gestures.stop();
         }
+    }
+
+    /// Switch voice by its short name ("siwis", "tom", "paul"), or to the next
+    /// one when `name` is empty — handy to compare them.
+    fn set_voice(&mut self, name: &str) {
+        let piper = voice::piper_voices();
+        let current = if self.cfg.voice_engine == "piper" {
+            voice::short_name(&self.cfg.piper_voice)
+        } else {
+            "paul".into()
+        };
+        let all = voice_names();
+        let want = if name.is_empty() {
+            let i = all.iter().position(|n| *n == current).map_or(0, |i| i + 1);
+            all[i % all.len()].clone()
+        } else {
+            name.to_lowercase()
+        };
+        if let Some(full) = piper.iter().find(|p| voice::short_name(p) == want) {
+            self.cfg.voice_engine = "piper".into();
+            self.cfg.piper_voice = full.clone();
+        } else {
+            self.cfg.voice_engine = "windows".into();
+        }
+        let _ = config::save(&self.cfg);
+        self.voice = voice::Voice::new(&self.cfg).ok();
+        self.say(&format!(
+            "Voici la voix {want}, patron. Elle vous convient ?"
+        ));
     }
 
     fn set_brain(&mut self, name: &str) {
@@ -544,9 +601,50 @@ impl Ouro {
         self.idle_look();
     }
 
+    /// Find what "lance / ouvre <name>" means, searching wider and wider:
+    /// Start-menu apps, projects, then everything on the disks (shortcuts,
+    /// programs, folders, files) — re-reading both if nothing matches.
+    fn locate(&self, name: &str) -> Located {
+        let app = apps::find_scored(name);
+        if let Some((s, f)) = &app {
+            if *s >= 70 {
+                return Located::App(f.clone());
+            }
+        }
+        if let Some(p) = projects::find(&self.cfg.project_dirs, name) {
+            return Located::Project(p);
+        }
+        if let Some((s, f)) = app {
+            if s >= 40 {
+                return Located::App(f);
+            }
+        }
+        match files::search(name, files::Kind::Any) {
+            files::Search::Found(v) => return Located::Path(v[0].clone()),
+            files::Search::NotReady => return Located::NotReady,
+            files::Search::None => {}
+        }
+        apps::refresh();
+        match apps::find(name) {
+            Some(f) => Located::App(f),
+            None => Located::Nothing,
+        }
+    }
+
     /// What to ask before doing a sensitive action; None if it needs no "oui".
     fn confirm_text(&self, a: &Action) -> Option<String> {
         match a {
+            Action::OpenApp { name } => match self.locate(name) {
+                // A program found somewhere on the disks runs code: ask first.
+                Located::Path(p) if files::is_program(&p) => Some(format!(
+                    "lancer le programme {} trouvé dans {}",
+                    files::spoken_name(&p),
+                    p.parent()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default()
+                )),
+                _ => None,
+            },
             Action::RunProject { name } => {
                 let p = projects::find(&self.cfg.project_dirs, name);
                 let n = p
@@ -573,14 +671,22 @@ impl Ouro {
     fn execute(&mut self, a: Action) {
         log::line(&format!("exécute : {a:?}"));
         let note: Option<String> = match a {
-            Action::OpenApp { name } => match apps::find(&name) {
-                Some(f) => apps::open(&f)
+            Action::OpenApp { name } => match self.locate(&name) {
+                Located::App(f) => apps::open(&f)
                     .err()
                     .map(|e| format!("{name} ne s'ouvre pas : {e}")),
-                None => match projects::find(&self.cfg.project_dirs, &name) {
-                    Some(p) => projects::open_folder(&p).err().map(|e| e.to_string()),
-                    None => Some(format!("Je ne trouve pas d'application nommée {name}.")),
+                Located::Project(p) => projects::open_folder(&p).err().map(|e| e.to_string()),
+                Located::Path(p) => match apps::open_target(&p.to_string_lossy()) {
+                    Ok(()) => {
+                        log::line(&format!("trouvé sur le disque : {}", p.display()));
+                        None
+                    }
+                    Err(e) => Some(format!("{name} ne s'ouvre pas : {e}")),
                 },
+                Located::NotReady => Some(NOT_READY.into()),
+                Located::Nothing => Some(format!(
+                    "J'ai cherché partout, patron : rien ne s'appelle {name} sur ce PC."
+                )),
             },
             Action::OpenUrl { url } => {
                 if url.starts_with("http://") || url.starts_with("https://") {
@@ -595,7 +701,7 @@ impl Ouro {
             ))
             .err()
             .map(|e| e.to_string()),
-            Action::OpenFile { query } => match files::search(&query, false) {
+            Action::OpenFile { query } => match files::search(&query, files::Kind::Any) {
                 files::Search::NotReady => Some(NOT_READY.into()),
                 files::Search::None => Some(format!(
                     "Je ne trouve aucun fichier qui corresponde à {query}."
@@ -605,30 +711,34 @@ impl Ouro {
                     Err(e) => Some(e.to_string()),
                 },
             },
-            Action::Slideshow { query, on_snap } => match files::search(&query, true) {
-                files::Search::NotReady => Some(NOT_READY.into()),
-                files::Search::None => Some(format!(
-                    "Je ne trouve aucune présentation qui corresponde à {query}."
-                )),
-                files::Search::Found(v) => {
-                    let p = v[0].clone();
-                    let n = files::spoken_name(&p);
-                    if on_snap {
-                        self.armed = Some(p);
-                        Some(format!(
-                            "{n} est prêt. Claquez des doigts quand vous voulez."
-                        ))
-                    } else {
-                        match files::slideshow(&p) {
-                            Ok(()) => {
-                                self.gestures.start();
-                                Some(format!("Je lance {n}."))
+            Action::Slideshow { query, on_snap } => {
+                match files::search(&query, files::Kind::Slides) {
+                    files::Search::NotReady => Some(NOT_READY.into()),
+                    files::Search::None => Some(format!(
+                        "Je ne trouve aucune présentation qui corresponde à {query}."
+                    )),
+                    files::Search::Found(v) => {
+                        let p = v[0].clone();
+                        let n = files::spoken_name(&p);
+                        if on_snap {
+                            self.armed = Some(p);
+                            Some(format!(
+                                "{n} est prêt. Claquez des doigts quand vous voulez."
+                            ))
+                        } else {
+                            match files::slideshow(&p) {
+                                Ok(()) => {
+                                    self.gestures.start();
+                                    Some(format!("Je lance {n}."))
+                                }
+                                Err(e) => {
+                                    Some(format!("Je n'arrive pas à lancer le diaporama. {e}"))
+                                }
                             }
-                            Err(e) => Some(format!("Je n'arrive pas à lancer le diaporama. {e}")),
                         }
                     }
                 }
-            },
+            }
             Action::OpenProject { name, editor } => {
                 match projects::find(&self.cfg.project_dirs, &name) {
                     Some(p) => {
@@ -808,7 +918,10 @@ fn check() {
     let t = Instant::now();
     files::start_indexing();
     loop {
-        if !matches!(files::search("x", false), files::Search::NotReady) {
+        if !matches!(
+            files::search("x", files::Kind::Any),
+            files::Search::NotReady
+        ) {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

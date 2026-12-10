@@ -4,7 +4,8 @@ use crate::ears::Hidden;
 use crate::words::fold;
 use serde::Deserialize;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct App {
@@ -14,11 +15,33 @@ pub struct App {
     pub id: String,
 }
 
-static CATALOGUE: OnceLock<Vec<App>> = OnceLock::new();
+static CATALOGUE: Mutex<Option<(Vec<App>, Instant)>> = Mutex::new(None);
 
 /// Everything in the Start menu (read once, ~1 s).
-pub fn catalogue() -> &'static [App] {
-    CATALOGUE.get_or_init(|| {
+/// The Start menu's apps, read once and re-read by `refresh`.
+pub fn catalogue() -> Vec<App> {
+    let mut c = CATALOGUE.lock().unwrap();
+    if c.is_none() {
+        *c = Some((read_catalogue(), Instant::now()));
+    }
+    c.as_ref().unwrap().0.clone()
+}
+
+/// Re-read the Start menu (a program installed a minute ago), at most once a minute.
+pub fn refresh() {
+    let stale = CATALOGUE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(true, |(_, t)| t.elapsed().as_secs() >= 60);
+    if stale {
+        let apps = read_catalogue();
+        *CATALOGUE.lock().unwrap() = Some((apps, Instant::now()));
+    }
+}
+
+fn read_catalogue() -> Vec<App> {
+    {
         let out = Command::new("powershell")
             .args([
                 "-NoProfile",
@@ -34,11 +57,14 @@ pub fn catalogue() -> &'static [App] {
         // Scripts and uninstallers are not apps one asks for.
         apps.retain(|a| {
             let n = fold(&a.name);
-            !n.contains("uninstall") && !n.contains("desinstall") && !a.id.ends_with(".bat") && !a.id.ends_with(".ps1")
+            !n.contains("uninstall")
+                && !n.contains("desinstall")
+                && !a.id.ends_with(".bat")
+                && !a.id.ends_with(".ps1")
         });
         crate::log::line(&format!("{} applications au menu Démarrer", apps.len()));
         apps
-    })
+    }
 }
 
 /// What people say → a name in the Start menu (or a command).
@@ -77,6 +103,7 @@ const EXTRAS: &[(&str, &str)] = &[
     ("internet", "https://www.google.com"),
 ];
 
+#[derive(Clone)]
 pub enum Found {
     App(App),
     Command(String),
@@ -101,6 +128,13 @@ fn score(name: &str, want: &str) -> i32 {
 }
 
 pub fn find(spoken: &str) -> Option<Found> {
+    find_scored(spoken)
+        .filter(|(s, _)| *s >= 40)
+        .map(|(_, f)| f)
+}
+
+/// The best match and how good it is (100 = the exact name).
+pub fn find_scored(spoken: &str) -> Option<(i32, Found)> {
     let mut want = fold(spoken.trim());
     for prefix in [
         "l'application ",
@@ -120,20 +154,16 @@ pub fn find(spoken: &str) -> Option<Found> {
         .find(|(k, _)| *k == want)
         .map(|(_, v)| v.to_string())
         .unwrap_or(want);
-    let best = catalogue()
+    let all = catalogue();
+    let best = all
         .iter()
         .map(|a| (score(&a.name, &want), a))
         .filter(|(s, _)| *s > 0)
         .max_by_key(|(s, _)| *s);
-    if let Some((s, a)) = best {
-        if s >= 40 {
-            return Some(Found::App(a.clone()));
-        }
+    if let Some((_, c)) = EXTRAS.iter().find(|(k, _)| fold(k) == want) {
+        return Some((100, Found::Command(c.to_string())));
     }
-    EXTRAS
-        .iter()
-        .find(|(k, _)| fold(k) == want)
-        .map(|(_, c)| Found::Command(c.to_string()))
+    best.map(|(s, a)| (s, Found::App(a.clone())))
 }
 
 pub fn open(found: &Found) -> std::io::Result<()> {

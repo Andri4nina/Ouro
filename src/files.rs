@@ -1,7 +1,9 @@
-//! Finding documents by name (PowerPoint first), and slideshows.
+//! Finding things on the disks by name — documents, slideshows, folders,
+//! shortcuts, programs, media — and starting slideshows.
 //!
-//! The disks are indexed once in the background at start-up, so a search
-//! never waits on a scan; until the index is ready, searches say so.
+//! The disks are indexed in the background at start-up and again every ten
+//! minutes, so a search never waits on a scan; a search that finds nothing
+//! re-reads the disks once, so something created a minute ago is found too.
 
 use crate::ears::Hidden;
 use crate::words::{fold, words};
@@ -10,10 +12,17 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-const KEEP: &[&str] = &[
+const DOCS: &[&str] = &[
     "pptx", "ppt", "ppsx", "pps", "pdf", "docx", "doc", "odt", "xlsx", "xls", "csv", "txt", "md",
     "odp",
 ];
+/// Also indexed, for "lance …" / "ouvre …" of anything.
+const OTHER: &[&str] = &[
+    "lnk", "url", "exe", "bat", "cmd", "ps1", "html", "mp4", "mkv", "avi", "mov", "mp3", "wav",
+    "flac", "jpg", "jpeg", "png", "gif", "zip", "rar", "7z", "iso", "blend", "psd", "fig",
+];
+/// Things that run code when opened: Ouro asks before starting them.
+pub const PROGRAMS: &[&str] = &["exe", "bat", "cmd", "ps1", "msi", "vbs", "py", "jar"];
 const SKIP: &[&str] = &[
     "node_modules",
     ".git",
@@ -42,9 +51,20 @@ const SKIP: &[&str] = &[
 ];
 const MAX_DEPTH: usize = 9;
 
-static INDEX: OnceLock<Mutex<Option<Vec<PathBuf>>>> = OnceLock::new();
+#[derive(Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub dir: bool,
+}
 
-fn index() -> &'static Mutex<Option<Vec<PathBuf>>> {
+struct Index {
+    entries: Vec<Entry>,
+    built: Instant,
+}
+
+static INDEX: OnceLock<Mutex<Option<Index>>> = OnceLock::new();
+
+fn index() -> &'static Mutex<Option<Index>> {
     INDEX.get_or_init(|| Mutex::new(None))
 }
 
@@ -59,12 +79,18 @@ fn roots() -> Vec<PathBuf> {
             "Téléchargements",
             "OneDrive",
             "Pictures",
+            "Music",
+            "Videos",
         ] {
             let p = home.join(sub);
             if p.is_dir() {
                 r.push(p);
             }
         }
+    }
+    let public = PathBuf::from(r"C:\Users\Public\Desktop");
+    if public.is_dir() {
+        r.push(public);
     }
     for d in b'D'..=b'J' {
         let p = PathBuf::from(format!("{}:\\", d as char));
@@ -75,26 +101,47 @@ fn roots() -> Vec<PathBuf> {
     r
 }
 
-/// Build the index on a background thread.
-pub fn start_indexing() {
-    std::thread::spawn(|| {
-        let t = Instant::now();
-        let mut found = Vec::new();
-        let mut dirs = 0usize;
-        for root in roots() {
-            walk(&root, 0, &mut found, &mut dirs);
-        }
-        crate::log::line(&format!(
-            "index : {} documents dans {} dossiers en {} ms",
-            found.len(),
-            dirs,
-            t.elapsed().as_millis()
-        ));
-        *index().lock().unwrap() = Some(found);
+fn build() {
+    let t = Instant::now();
+    let mut found = Vec::new();
+    let mut dirs = 0usize;
+    for root in roots() {
+        walk(&root, 0, &mut found, &mut dirs);
+    }
+    crate::log::line(&format!(
+        "index : {} éléments dans {} dossiers en {} ms",
+        found.len(),
+        dirs,
+        t.elapsed().as_millis()
+    ));
+    *index().lock().unwrap() = Some(Index {
+        entries: found,
+        built: Instant::now(),
     });
 }
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, dirs: &mut usize) {
+/// Build the index on a background thread, then keep it fresh.
+pub fn start_indexing() {
+    std::thread::spawn(|| loop {
+        build();
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    });
+}
+
+/// Re-read the disks now, unless the index is less than a minute old.
+pub fn refresh() {
+    let fresh = index()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|i| i.built.elapsed().as_secs() < 60)
+        .unwrap_or(false);
+    if !fresh {
+        build();
+    }
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>, dirs: &mut usize) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -107,12 +154,19 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, dirs: &mut usize) {
         let name = e.file_name().to_string_lossy().to_lowercase();
         if ft.is_dir() {
             if !name.starts_with('.') && !name.starts_with('$') && !SKIP.contains(&name.as_str()) {
+                out.push(Entry {
+                    path: e.path(),
+                    dir: true,
+                });
                 walk(&e.path(), depth + 1, out, dirs);
             }
         } else if ft.is_file() && !name.starts_with("~$") {
             if let Some(ext) = name.rsplit('.').next() {
-                if KEEP.contains(&ext) {
-                    out.push(e.path());
+                if DOCS.contains(&ext) || OTHER.contains(&ext) {
+                    out.push(Entry {
+                        path: e.path(),
+                        dir: false,
+                    });
                 }
             }
         }
@@ -125,6 +179,23 @@ pub enum Search {
     Found(Vec<PathBuf>),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Slides,
+    Docs,
+    Any,
+}
+
+fn ext_of(p: &Path) -> String {
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+pub fn is_program(p: &Path) -> bool {
+    PROGRAMS.contains(&ext_of(p).as_str())
+}
+
 fn is_slides(p: &Path) -> bool {
     matches!(
         p.extension()
@@ -134,12 +205,10 @@ fn is_slides(p: &Path) -> bool {
     )
 }
 
-/// Best matches for a spoken description, best first.
-pub fn search(query: &str, slides_only: bool) -> Search {
+/// Best matches for a spoken description, best first, with their score.
+pub fn search_scored(query: &str, kind: Kind) -> Option<Vec<(i32, PathBuf)>> {
     let guard = index().lock().unwrap();
-    let Some(all) = guard.as_ref() else {
-        return Search::NotReady;
-    };
+    let all = &guard.as_ref()?.entries;
     let stop = [
         "le",
         "la",
@@ -161,14 +230,23 @@ pub fn search(query: &str, slides_only: bool) -> Search {
         "pdf",
         "d'",
         "l'",
+        "dossier",
+        "lance",
+        "ouvre",
     ];
     let q: Vec<String> = words(query)
         .into_iter()
         .filter(|w| !stop.contains(&w.as_str()))
         .collect();
+    let whole = q.join(" ");
     let mut scored: Vec<(i32, &PathBuf)> = all
         .iter()
-        .filter(|p| !slides_only || is_slides(p))
+        .filter(|e| match kind {
+            Kind::Slides => !e.dir && is_slides(&e.path),
+            Kind::Docs => !e.dir && DOCS.contains(&ext_of(&e.path).as_str()),
+            Kind::Any => true,
+        })
+        .map(|e| &e.path)
         .filter_map(|p| {
             let stem = fold(&p.file_stem()?.to_string_lossy());
             let parent = fold(&p.parent()?.to_string_lossy());
@@ -183,16 +261,34 @@ pub fn search(query: &str, slides_only: bool) -> Search {
             if q.is_empty() {
                 s = 1;
             }
+            // The exact name beats a name that merely contains the words.
+            let flat = |x: &str| {
+                x.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+            };
+            if s > 0 && (flat(&stem) == flat(&whole) || flat(&stem) == flat(&fold(query))) {
+                s += 20;
+            }
+            // Every word said, stop words included, in the name: a closer match.
+            if s > 0 && words(query).iter().all(|w| stem.contains(w.as_str())) {
+                s += 5;
+            }
+            // To launch something, a shortcut is what one means.
+            if s > 0 && kind == Kind::Any && matches!(ext_of(p).as_str(), "lnk" | "url") {
+                s += 3;
+            }
             (s > 0).then_some((s, p))
         })
         .collect();
     let top = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
     scored.retain(|(s, _)| *s == top);
-    // Among equals, the most recently changed first.
-    let mut best: Vec<(std::time::SystemTime, PathBuf)> = scored
+    // Among equals, the shallowest path, then the most recently changed.
+    let mut best: Vec<(usize, std::time::SystemTime, PathBuf)> = scored
         .into_iter()
         .map(|(_, p)| {
             (
+                p.components().count(),
                 std::fs::metadata(p)
                     .and_then(|m| m.modified())
                     .unwrap_or(std::time::UNIX_EPOCH),
@@ -200,11 +296,22 @@ pub fn search(query: &str, slides_only: bool) -> Search {
             )
         })
         .collect();
-    best.sort_by(|a, b| b.0.cmp(&a.0));
-    if best.is_empty() {
-        Search::None
-    } else {
-        Search::Found(best.into_iter().take(5).map(|(_, p)| p).collect())
+    best.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    Some(best.into_iter().take(5).map(|(_, _, p)| (top, p)).collect())
+}
+
+/// Best matches; if nothing matches, the disks are read again once.
+pub fn search(query: &str, kind: Kind) -> Search {
+    match search_scored(query, kind) {
+        None => Search::NotReady,
+        Some(v) if !v.is_empty() => Search::Found(v.into_iter().map(|(_, p)| p).collect()),
+        Some(_) => {
+            refresh();
+            match search_scored(query, kind) {
+                Some(v) if !v.is_empty() => Search::Found(v.into_iter().map(|(_, p)| p).collect()),
+                _ => Search::None,
+            }
+        }
     }
 }
 
