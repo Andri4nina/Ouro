@@ -6,7 +6,10 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
 
 ## Ce qu'il fait
 
-- **En veille**, il n'écoute que vos mains : **deux claps** le réveillent.
+- **En veille**, il n'attend qu'une phrase : « **Ouro, lève-toi** ». La
+  reconnaissance vocale française de Windows l'écoute sur le PC, sans rien
+  envoyer ; seul un son qui y ressemble est vérifié par Whisper (Groq). Si cette
+  reconnaissance manque sur le PC, deux claps le réveillent.
 - **Réveillé**, il vous écoute en français et répond à voix haute.
   « **Va dormir** » (ou « bonne nuit », « mets-toi en veille ») le rendort.
 - **Lancer n'importe quoi** : « lance Fall Guys », « ouvre Cheat Engine »,
@@ -58,15 +61,28 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   Les expéditeurs, objets et débuts de mails, et les rendez-vous, sont envoyés à
   l'IA choisie pour qu'elle vous les résume.
 
-- **Voix** : par défaut **Vivienne**, une voix neuronale de Microsoft, la plus
-  humaine (gratuite, par Internet, via le module Python `edge-tts`). Aussi
-  **Rémy** (homme), et hors ligne les voix Piper **Tom** et **Siwis**
+- **Voix** : par défaut **Estelle** (Pocket TTS, de Kyutai), un petit modèle de
+  parole gratuit qui tourne sur le processeur du PC, sans Internet
+  (`speaking_rate` ne la change pas). Aussi les voix neuronales de Microsoft,
+  par Internet (module Python `edge-tts`) : **Vivienne** et **Rémy** (homme), et
+  hors ligne les voix Piper **Tom** et **Siwis**
   (`%USERPROFILE%\.ouro\piper`) ou **Paul** (Windows). « Ouro, prends la voix
   Vivienne », « prends la voix Tom », « change de voix » (passe à la suivante
-  pour comparer). Sans Internet, Rémy et Vivienne laissent la place à Piper.
+  pour comparer). Si une voix échoue, Ouro passe à la suivante : Estelle,
+  Microsoft, Piper, Paul.
   Le choix est gardé dans la configuration (`voice_engine`, `edge_voice`,
   `piper_voice`). Installation de la voix Microsoft :
   `%USERPROFILE%\.ouro\gestes\Scripts\python -m pip install edge-tts`.
+  Installation d'Estelle, dans `%USERPROFILE%\.ouro\pocket` :
+  `pocket-tts.exe` (https://github.com/kyutai-labs/pocket-tts/releases, version
+  Windows x86), puis `model.safetensors`, `tokenizer.json` et
+  `embeddings/estelle.safetensors` du dossier `languages/french` de
+  https://huggingface.co/kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0), et
+  `french.yaml` (dossier `pocket_tts/config` du dépôt) dont les chemins `hf://`
+  sont remplacés par ceux de ces fichiers.
+
+- **Comment il vous appelle** : de temps en temps seulement, par l'un des titres
+  de `address` dans la configuration (`["patron", "Monsieur"]`).
 
 - **Mémoire** : « retiens que je présente le master lundi », « oublie ça ».
   Ces faits sont gardés dans `%USERPROFILE%\.ouro\memoire.txt` (clic droit sur la
@@ -75,13 +91,13 @@ et une IA qui décide quoi faire — Ouro l'exécute lui-même sur le PC.
   (`history` dans la configuration).
 
 **Vous gardez la décision finale** : lancer un projet, une commande, verrouiller
-ou éteindre le PC attend votre « oui » (« Patron, je dois … Je le fais ? »).
+ou éteindre le PC attend votre « oui » (« Je dois … Je le fais ? »).
 
 ## La pastille
 
 | Couleur | État |
 | --- | --- |
-| gris | en veille, attend deux claps |
+| gris | en veille, attend « Ouro, lève-toi » |
 | vert | vous écoute |
 | violet | réfléchit |
 | bleu | parle |
@@ -154,6 +170,7 @@ le code ni dans git.
 | `src/main.rs` | veille, réveil, conversation, exécution des actions, installation |
 | `src/ears.rs` | micro, détection de la voix, transcription Whisper (Groq) |
 | `src/voice.rs` | voix française (Windows) |
+| `src/wake.rs`, `voix/ouro_reveil.ps1` | la phrase de réveil |
 | `src/clap.rs` | détection des claps et claquements de doigts |
 | `src/brain.rs` | l'IA choisie → réponse + actions JSON |
 | `src/apps.rs`, `src/files.rs`, `src/projects.rs` | applications, documents et diaporamas, projets |

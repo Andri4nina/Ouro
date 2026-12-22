@@ -30,7 +30,8 @@ impl Default for Provider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// "edge" (Microsoft's neural voices, the most human, needs Internet),
+    /// "pocket" (Estelle, Pocket TTS, offline, in .ouro\pocket), "edge"
+    /// (Microsoft's neural voices, needs Internet),
     /// "piper" (natural voice offline, in .ouro\piper) or "windows".
     pub voice_engine: String,
     /// Microsoft voice: remy, vivienne, henri, denise.
@@ -44,6 +45,8 @@ pub struct Config {
     pub speaking_rate: f64,
     /// The name of one of the [providers] below.
     pub brain: String,
+    /// How Ouro may address you, now and then ("patron", "Monsieur"…).
+    pub address: Vec<String>,
     /// How many recent exchanges are sent back to the AI while Ouro is awake.
     pub history: usize,
     /// Whisper model used to hear you, through Groq (same key as [providers.groq]).
@@ -124,7 +127,9 @@ impl Default for Config {
         );
         providers.insert("ollama".into(), p("http://localhost:11434/v1", "llama3.1"));
         Self {
-            voice_engine: if crate::voice::edge_available() {
+            voice_engine: if crate::voice::pocket_available() {
+                "pocket"
+            } else if crate::voice::edge_available() {
                 "edge"
             } else {
                 "piper"
@@ -136,6 +141,7 @@ impl Default for Config {
             speaking_rate: 1.05,
             brain: "groq".into(),
             stt_model: "whisper-large-v3-turbo".into(),
+            address: vec!["patron".into(), "Monsieur".into()],
             history: 20,
             city: String::new(),
             openweather_key: String::new(),
@@ -188,6 +194,7 @@ const HEADER: &str = "\
 #         Tu peux aussi dire : « Ouro, utilise Gemini ».
 # Tu peux ajouter un fournisseur : toute API compatible OpenAI fonctionne.
 #
+# address         : comment Ouro peut t'appeler, de temps en temps.
 # city            : ta ville, pour la météo.
 # openweather_key : clé gratuite sur https://openweathermap.org/api (facultatif :
 #                   sans clé, Ouro utilise Open-Meteo, gratuit et sans compte).
@@ -200,6 +207,24 @@ const HEADER: &str = "\
 # Ne partage jamais ce fichier : il contient tes clés.
 
 ";
+
+impl Config {
+    /// How to address the user this time: usually not at all, like people do.
+    pub fn pick_address(&self) -> Option<&str> {
+        if self.address.is_empty() || rand::random::<u32>() % 10 >= 3 {
+            return None;
+        }
+        let a = &self.address[rand::random::<usize>() % self.address.len()];
+        Some(a.trim()).filter(|a| !a.is_empty())
+    }
+
+    /// The same, ready to follow a sentence: ", patron", or nothing.
+    pub fn address(&self) -> String {
+        self.pick_address()
+            .map(|a| format!(", {a}"))
+            .unwrap_or_default()
+    }
+}
 
 pub fn load() -> Config {
     let p = path();
@@ -215,7 +240,7 @@ pub fn load() -> Config {
             };
             // Settings added since the file was written show up in it, ready
             // to be filled in (everything already there is kept).
-            if !text.contains("calendar_ics") || !text.contains("[mail]") {
+            if !text.contains("\naddress =") || !text.contains("calendar_ics") || !text.contains("[mail]") {
                 let _ = save(&c);
             }
             // Claude is no longer a brain: an old file is moved to Groq.

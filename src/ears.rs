@@ -1,15 +1,16 @@
 //! Ouro's ears: the microphone, a voice detector, and Whisper (through Groq)
 //! to turn each sentence into French text.
 //!
-//! The microphone stays open; while Ouro is asleep or talking the ears are
-//! muted and nothing is recorded or sent. When awake, a sentence is cut where
-//! you pause, sent to Groq's Whisper, and the text arrives as `Event::Heard`.
+//! The microphone stays open; while Ouro is talking the ears are muted. When
+//! awake, a sentence is cut where you pause, sent to Groq's Whisper, and the
+//! text arrives as `Event::Heard`. Asleep, sentences are checked on this
+//! PC for "Ouro, lève-toi" (see `wake`); only what sounds like it is sent.
 
 use crate::Event;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,8 +28,19 @@ impl Hidden for Command {
 const RATE: usize = 16_000;
 const FRAME: usize = RATE / 50; // 20 ms
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u8)]
+pub enum Mode {
+    Off,
+    /// Asleep: only "Ouro, lève-toi".
+    Wake,
+    /// Awake: everything said is transcribed.
+    Live,
+}
+
 pub struct Ears {
-    live: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
+    can_spot: Arc<AtomicBool>,
     whisper: Arc<std::sync::Mutex<Whisper>>,
 }
 
@@ -41,18 +53,26 @@ pub struct Whisper {
 
 impl Ears {
     pub fn new(tx: Sender<Event>, whisper: Whisper) -> Self {
-        let live = Arc::new(AtomicBool::new(false));
+        let mode = Arc::new(AtomicU8::new(Mode::Off as u8));
+        let can_spot = Arc::new(AtomicBool::new(true));
         let whisper = Arc::new(std::sync::Mutex::new(whisper));
-        let (l, w) = (live.clone(), whisper.clone());
+        let (asleep_tx, asleep_rx) = std::sync::mpsc::channel::<Vec<i16>>();
+        let (t, w, c) = (tx.clone(), whisper.clone(), can_spot.clone());
+        std::thread::spawn(move || spot(t, asleep_rx, w, c));
+        let (l, w) = (mode.clone(), whisper.clone());
         std::thread::spawn(move || loop {
-            if let Err(e) = capture(&tx, &l, &w) {
+            if let Err(e) = capture(&tx, &l, &w, &asleep_tx) {
                 crate::log::line(&format!(
                     "micro (voix) indisponible : {e} — nouvel essai dans 5 s"
                 ));
             }
             std::thread::sleep(Duration::from_secs(5));
         });
-        Self { live, whisper }
+        Self {
+            mode,
+            can_spot,
+            whisper,
+        }
     }
 
     /// New key or model, after the configuration changed.
@@ -60,19 +80,104 @@ impl Ears {
         *self.whisper.lock().unwrap() = w;
     }
 
-    /// Start hearing (and transcribing) what is said.
-    pub fn start(&mut self) {
-        self.live.store(true, Ordering::SeqCst);
+    pub fn set(&self, m: Mode) {
+        self.mode.store(m as u8, Ordering::SeqCst);
     }
 
-    /// Stop hearing: nothing is recorded or sent until `start`.
-    pub fn stop(&mut self) {
-        self.live.store(false, Ordering::SeqCst);
+    /// Can the wake phrase be recognised on this PC?
+    pub fn can_spot(&self) -> bool {
+        self.can_spot.load(Ordering::SeqCst)
     }
+}
 
-    pub fn running(&self) -> bool {
-        self.live.load(Ordering::SeqCst)
+/// While Ouro sleeps: look for "Ouro, lève-toi" in each sentence.
+fn spot(
+    tx: Sender<Event>,
+    sentences: std::sync::mpsc::Receiver<Vec<i16>>,
+    whisper: Arc<std::sync::Mutex<Whisper>>,
+    can_spot: Arc<AtomicBool>,
+) {
+    let start = || match crate::wake::Spotter::start() {
+        Ok(s) => Some(s),
+        Err(e) => {
+            crate::log::line(&format!("réveil à la voix : {e}"));
+            None
+        }
+    };
+    let mut spotter = start();
+    can_spot.store(spotter.is_some(), Ordering::SeqCst);
+    for s in sentences {
+        let ended = Instant::now();
+        if spotter.is_none() {
+            spotter = start();
+            can_spot.store(spotter.is_some(), Ordering::SeqCst);
+        }
+        let Some(sp) = spotter.as_mut() else { continue };
+        let w = whisper.lock().unwrap().clone();
+        let yes = match has_wake_phrase(sp, &w, &s) {
+            Ok(y) => y,
+            Err(e) => {
+                crate::log::line(&format!("réveil à la voix : {e}"));
+                spotter = None;
+                continue;
+            }
+        };
+        if yes {
+            let _ = tx.send(Event::WakePhrase(ended));
+        }
     }
+}
+
+/// Is "Ouro, lève-toi" in this recording? With noise around, a sentence may
+/// come glued to other sounds: a long one is looked at a few seconds at a time.
+fn has_wake_phrase(sp: &mut crate::wake::Spotter, w: &Whisper, s: &[i16]) -> Result<bool> {
+    let size = RATE * crate::wake::WINDOW;
+    let mut from = 0;
+    loop {
+        let part = &s[from..(from + size).min(s.len())];
+        let score = sp.score(&wav(part))?;
+        if score >= crate::wake::MAYBE {
+            let yes = match transcribe(w, part) {
+                Ok(text) => {
+                    let yes = crate::wake::is_wake(&text);
+                    crate::log::line(&format!(
+                        "phrase de réveil ? {score:.2} « {text} » : {}",
+                        if yes { "oui" } else { "non" }
+                    ));
+                    yes
+                }
+                // No Internet, no key, limit reached: trust this PC if it is sure.
+                Err(_) => score >= crate::wake::SURE,
+            };
+            if yes {
+                return Ok(true);
+            }
+        }
+        if from + size >= s.len() {
+            return Ok(false);
+        }
+        from += size / 2;
+    }
+}
+
+/// `ouro --hear file.wav` (16 kHz mono): would this recording wake Ouro?
+pub fn hear_file(w: &Whisper, path: &str) -> Result<bool> {
+    let bytes = std::fs::read(path)?;
+    let mut samples: Vec<i16> = bytes[44..]
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    samples.extend(vec![0; RATE]); // the pause that ends the sentence
+    let mut det = Detector::new();
+    let mut sp = crate::wake::Spotter::start()?;
+    for f in samples.chunks_exact(FRAME) {
+        if let Some(s) = det.feed(f) {
+            if has_wake_phrase(&mut sp, w, &s)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Cuts the stream of 20 ms frames into sentences.
@@ -155,8 +260,9 @@ impl Detector {
 
 fn capture(
     tx: &Sender<Event>,
-    live: &Arc<AtomicBool>,
+    mode: &Arc<AtomicU8>,
     whisper: &Arc<std::sync::Mutex<Whisper>>,
+    asleep: &Sender<Vec<i16>>,
 ) -> Result<()> {
     let device = cpal::default_host()
         .default_input_device()
@@ -209,7 +315,7 @@ fn capture(
     let (mut acc, mut n, mut pos) = (0.0f32, 0u32, 0.0f32);
     let mut frame: Vec<i16> = Vec::with_capacity(FRAME);
     let mut det = Detector::new();
-    let mut was_live = false;
+    let mut was = Mode::Off as u8;
     loop {
         if let Ok(why) = dead_rx.try_recv() {
             anyhow::bail!("flux micro interrompu : {why}");
@@ -217,13 +323,13 @@ fn capture(
         let Ok(chunk) = pcm_rx.recv_timeout(Duration::from_millis(500)) else {
             continue;
         };
-        let is_live = live.load(Ordering::SeqCst);
-        if is_live != was_live {
+        let now = mode.load(Ordering::SeqCst);
+        if now != was {
             det.reset();
             frame.clear();
-            was_live = is_live;
+            was = now;
         }
-        if !is_live {
+        if now == Mode::Off as u8 {
             continue;
         }
         for s in chunk {
@@ -237,7 +343,12 @@ fn capture(
                 n = 0;
                 frame.push((v * 32767.0) as i16);
                 if frame.len() == FRAME {
-                    if let Some(sentence) = det.feed(&frame) {
+                    let sentence = det.feed(&frame);
+                    frame.clear();
+                    let Some(sentence) = sentence else { continue };
+                    if now == Mode::Wake as u8 {
+                        let _ = asleep.send(sentence);
+                    } else {
                         let (tx, w) = (tx.clone(), whisper.lock().unwrap().clone());
                         let ended = Instant::now();
                         std::thread::spawn(move || match transcribe(&w, &sentence) {
@@ -250,7 +361,6 @@ fn capture(
                             }
                         });
                     }
-                    frame.clear();
                 }
             }
         }

@@ -39,6 +39,15 @@ fn has_phrase(text: &str, phrases: &[&str]) -> bool {
 
 /// "Va dormir", "bonne nuit", "mets-toi en veille"…
 pub fn is_sleep(text: &str) -> bool {
+    // A short order to sleep, even badly heard ("pas à dormir").
+    let w = words(text);
+    let has = |l: &[&str]| w.iter().any(|x| l.contains(&x.as_str()));
+    if w.len() <= 4
+        && has(&["dormir", "endors", "rendors", "rendormir", "recouche"])
+        && !has(&["je", "j'ai", "veux", "envie", "ne", "n'arrive", "vais", "comment"])
+    {
+        return true;
+    }
     has_phrase(
         text,
         &[
@@ -260,6 +269,9 @@ mod tests {
         assert!(is_sleep("Ouro, va dormir."));
         assert!(is_sleep("Bonne nuit Ouro"));
         assert!(is_sleep("mets-toi en veille"));
+        assert!(is_sleep("pas à dormir"));
+        assert!(is_sleep("Ouro, endors-toi."));
+        assert!(!is_sleep("je vais dormir"));
         assert!(!is_sleep("ouvre le dossier dehors"));
     }
 

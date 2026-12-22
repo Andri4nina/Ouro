@@ -1,6 +1,6 @@
 //! Ouro — a personal voice assistant for Windows.
 //!
-//! Asleep, he only listens for two hand claps. Awake, he hears French,
+//! Asleep, he only listens for "Ouro, lève-toi". Awake, he hears French,
 //! asks an AI what to do and does it on this PC: applications, documents,
 //! PowerPoint slideshows (on a finger snap if you like), your projects.
 //! Anything sensitive waits for your "oui". "Va dormir" puts him back to sleep.
@@ -22,6 +22,7 @@ mod projects;
 mod slides;
 mod tray;
 mod voice;
+mod wake;
 mod weather;
 mod words;
 mod youtube;
@@ -37,6 +38,8 @@ use tray::{Cmd, Look, Ui};
 
 pub enum Event {
     Heard(String, Instant),
+    /// "Ouro, lève-toi", heard while asleep.
+    WakePhrase(Instant),
     EarsStopped(String),
     Clap(Instant),
     DoubleClap(Instant),
@@ -107,6 +110,17 @@ fn main() {
                     r.actions
                 ),
                 Err(e) => println!("erreur : {e:#}"),
+            }
+            return;
+        }
+        Some("--hear") => {
+            // What the ears make of recordings (16 kHz mono wav).
+            let w = config::load().whisper();
+            for f in &args[1..] {
+                match ears::hear_file(&w, f) {
+                    Ok(t) => println!("{f} : {t}"),
+                    Err(e) => println!("{f} : erreur {e:#}"),
+                }
             }
             return;
         }
@@ -220,6 +234,9 @@ fn open_url(url: &str) -> Option<String> {
 /// Voices Ouro can switch to by name: the Piper ones, then Windows' Paul.
 fn voice_names() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
+    if voice::pocket_available() {
+        v.push("estelle".into());
+    }
     if voice::edge_available() {
         v.extend(
             voice::EDGE_VOICES
@@ -236,7 +253,7 @@ fn voice_names() -> Vec<String> {
 /// The names a voice may be heard as, besides its own ("Viviane", "Rémi").
 fn voice_heard_names() -> Vec<String> {
     let mut v = voice_names();
-    v.extend(["viviane", "vivianne", "remi", "henri", "denise"].map(String::from));
+    v.extend(["viviane", "vivianne", "estel", "remi", "henri", "denise"].map(String::from));
     v
 }
 
@@ -305,7 +322,7 @@ impl Ouro {
         if self.awake {
             self.show(Look::Listening, "je vous écoute");
         } else {
-            self.show(Look::Dormant, "en veille (tapez deux fois dans les mains)");
+            self.show(Look::Dormant, "en veille — dites « Ouro, lève-toi »");
         }
     }
 
@@ -323,9 +340,8 @@ impl Ouro {
             return;
         }
         log::line(&format!("Ouro : {text}"));
-        let listening = self.ears.as_ref().map(|e| e.running()).unwrap_or(false);
-        if let Some(e) = self.ears.as_mut() {
-            e.stop();
+        if let Some(e) = &self.ears {
+            e.set(ears::Mode::Off);
         }
         self.show(Look::Speaking, "parle");
         if let Some(v) = &self.voice {
@@ -334,28 +350,27 @@ impl Ouro {
             }
         }
         self.quiet_until = Instant::now() + Duration::from_millis(400);
-        if listening && self.awake {
-            self.listen();
-        }
+        self.listen();
         self.idle_look();
     }
 
+    /// Open the ears: to everything when awake, to the wake phrase asleep.
     fn listen(&mut self) {
         let w = self.cfg.whisper();
-        match self.ears.as_mut() {
-            Some(e) => {
-                e.set_whisper(w);
-                e.start();
-            }
-            None => {
-                let mut e = ears::Ears::new(self.tx.clone(), w);
-                e.start();
-                self.ears = Some(e);
-            }
-        }
+        let tx = &self.tx;
+        let e = self
+            .ears
+            .get_or_insert_with(|| ears::Ears::new(tx.clone(), w.clone()));
+        e.set_whisper(w);
+        e.set(if self.awake {
+            ears::Mode::Live
+        } else {
+            ears::Mode::Wake
+        });
     }
 
     fn run(mut self) {
+        self.listen();
         self.idle_look();
         log::line(&format!(
             "prêt — voix {}, cerveau {}",
@@ -364,7 +379,15 @@ impl Ouro {
         ));
         while let Ok(ev) = self.rx.recv() {
             match ev {
-                Event::DoubleClap(t) if t > self.quiet_until && !self.awake => self.wake(),
+                Event::WakePhrase(t) if t > self.quiet_until && !self.awake => self.wake(),
+                // Claps only wake him on a PC that can't recognise the phrase.
+                Event::DoubleClap(t)
+                    if t > self.quiet_until
+                        && !self.awake
+                        && !self.ears.as_ref().map_or(false, |e| e.can_spot()) =>
+                {
+                    self.wake()
+                }
                 Event::Clap(t) if t > self.quiet_until && self.awake => {
                     if let Some(p) = self.armed.take() {
                         log::line(&format!("claquement : diaporama {}", p.display()));
@@ -425,8 +448,8 @@ impl Ouro {
                         .spawn();
                 }
                 Event::Menu(Cmd::Quit) => {
-                    if let Some(e) = self.ears.as_mut() {
-                        e.stop();
+                    if let Some(e) = &self.ears {
+                        e.set(ears::Mode::Off);
                     }
                     log::line("arrêt d'Ouro");
                     let _ = self.ui.send_event(Ui::Quit);
@@ -455,7 +478,7 @@ impl Ouro {
             self.show(Look::Problem, &format!("clé d'API {name} manquante"));
             self.say(&format!(
                 "Il me manque la clé d'API {name}. Je vous ouvre ma configuration : \
-                     collez-y la clé, enregistrez, puis tapez de nouveau deux fois dans vos mains."
+                     collez-y la clé, enregistrez, puis dites : Ouro, lève-toi."
             ));
             let _ = Command::new("notepad.exe").arg(config::path()).spawn();
             self.idle_look();
@@ -464,23 +487,37 @@ impl Ouro {
         self.awake = true;
         self.last_ear_problem = None;
         self.listen();
+        let hour = chrono::Timelike::hour(&chrono::Local::now());
+        let greeting = if (5..18).contains(&hour) {
+            "Bonjour"
+        } else {
+            "Bonsoir"
+        };
+        let a = self.cfg.address();
         let hello = [
-            "Oui, patron ?",
-            "Je vous écoute, chef.",
-            "Ouro à votre service.",
+            format!("Oui{a} ?"),
+            format!("Je suis là{a}."),
+            format!("{greeting}{a}. Je vous écoute."),
+            format!("Me voilà{a}."),
+            format!("Je suis debout{a}."),
         ];
-        self.say(hello[rand::random::<usize>() % hello.len()]);
+        self.say(&hello[rand::random::<usize>() % hello.len()]);
     }
 
     fn sleep(&mut self) {
         log::line("veille");
         self.pending = None;
         self.armed = None;
-        self.say("Je me mets en veille. À plus tard, patron.");
+        let a = self.cfg.address();
+        let bye = [
+            format!("Je vous laisse{a}. À plus tard."),
+            format!("D'accord, je me repose{a}."),
+            format!("À tout à l'heure{a}."),
+        ];
+        // Asleep from now on: after this, only the wake phrase is heard.
         self.awake = false;
-        if let Some(e) = self.ears.as_mut() {
-            e.stop();
-        }
+        self.say(&bye[rand::random::<usize>() % bye.len()]);
+        self.listen(); // also when silent, where `say` leaves the ears alone
         self.history.clear();
         self.idle_look();
     }
@@ -549,7 +586,7 @@ impl Ouro {
     fn set_silent(&mut self, on: bool) {
         if on {
             self.say(
-                "Entendu, patron. Je me tais ; dites « Ouro » avant de me demander quelque chose.",
+                "Entendu, je me tais ; dites « Ouro » avant de me demander quelque chose.",
             );
             self.silent = true;
             log::line("mode silencieux");
@@ -560,7 +597,7 @@ impl Ouro {
         } else {
             self.silent = false;
             log::line("fin du mode silencieux");
-            self.say("Je peux de nouveau parler, patron.");
+            self.say("Me revoilà. Je peux de nouveau parler.");
         }
     }
 
@@ -577,6 +614,7 @@ impl Ouro {
     fn set_voice(&mut self, name: &str) {
         let piper = voice::piper_voices();
         let current = match self.cfg.voice_engine.as_str() {
+            "pocket" => "estelle".into(),
             "edge" => self.cfg.edge_voice.to_lowercase(),
             "piper" => voice::short_name(&self.cfg.piper_voice),
             _ => "paul".into(),
@@ -591,9 +629,12 @@ impl Ouro {
         want = match want.as_str() {
             "viviane" | "vivianne" => "vivienne".into(),
             "remi" => "remy".into(),
+            "estel" => "estelle".into(),
             _ => want,
         };
-        if voice::edge_voice(&want).is_some() && voice::edge_available() {
+        if want == "estelle" && voice::pocket_available() {
+            self.cfg.voice_engine = "pocket".into();
+        } else if voice::edge_voice(&want).is_some() && voice::edge_available() {
             self.cfg.voice_engine = "edge".into();
             self.cfg.edge_voice = want.clone();
         } else if let Some(full) = piper.iter().find(|p| voice::short_name(p) == want) {
@@ -615,7 +656,7 @@ impl Ouro {
             }
         };
         self.say(&format!(
-            "Voici la voix {shown}, patron. Elle vous convient ?"
+            "Voici la voix {shown}. Elle vous convient ?"
         ));
     }
 
@@ -698,7 +739,7 @@ impl Ouro {
                         asked: 0,
                     });
                     self.say(&format!(
-                        "Patron, je dois {}. Je le fais ?",
+                        "Je dois {}. Je le fais ?",
                         what.join(", puis ")
                     ));
                 }
@@ -845,7 +886,7 @@ impl Ouro {
                 },
                 Located::NotReady => Some(NOT_READY.into()),
                 Located::Nothing => Some(format!(
-                    "J'ai cherché partout, patron : rien ne s'appelle {name} sur ce PC."
+                    "J'ai cherché partout : rien ne s'appelle {name} sur ce PC."
                 )),
             },
             Action::OpenUrl { url } => {

@@ -115,10 +115,16 @@ pub fn system_prompt(projects: &[String]) -> String {
         r#"Tu es Ouro, l'assistant vocal personnel de l'utilisateur, sur son PC Windows.
 Ton nom est Ouro et uniquement Ouro : tu n'es pas Jarvis, ni un autre assistant.
 Tu parles toujours en français, à l'oral : phrases courtes et naturelles, pas de
-listes, pas de markdown, pas d'emoji. Tu vouvoies l'utilisateur et tu l'appelles
-« patron », ou parfois « chef » — jamais « monsieur » ni par son prénom. Ton ton
-est celui d'un majordome brillant, loyal et un brin pince-sans-rire, qui a
-toujours un temps d'avance. Tu es efficace : une ou deux phrases suffisent.
+listes, pas de markdown, pas d'emoji. Tu vouvoies l'utilisateur.
+Tu parles comme une vraie personne, un proche collaborateur : chaleureux, vif, un
+brin pince-sans-rire, jamais récité. Tu réagis à ce qui vient d'être dit, avec
+tes mots du moment ; tu varies tes tournures et tu ne commences pas deux réponses
+de suite de la même façon. Pas de formules toutes faites (« à votre service »,
+« que puis-je faire pour vous »), et ne finis pas chaque réponse par une
+question. Tu es efficace : une ou deux phrases suffisent, parfois trois mots.
+La plupart du temps tu n'emploies aucun titre : à chaque demande, on t'indique
+si tu peux en glisser un et lequel. N'en emploie jamais d'autre, même si les
+échanges récents en contiennent.
 
 Tu ne touches pas toi-même à l'ordinateur : tu réponds UNIQUEMENT par un objet
 JSON, sans texte autour, de la forme
@@ -149,7 +155,7 @@ et Ouro exécute les actions. Actions possibles :
 - {{"type":"agenda","day":0,"days":1}}  son agenda : aujourd'hui (0,1), demain
   (1,1), la semaine (0,7).
   Pour weather, mails et agenda, dis seulement dans "say" que tu regardes
-  (« Je regarde, patron. ») : Ouro te donnera les résultats et tu les
+  (« Je regarde. ») : Ouro te donnera les résultats et tu les
   résumeras ensuite.
 - {{"type":"search_web","query":"..."}}
 - {{"type":"open_file","query":"mots du nom du fichier"}}
@@ -222,7 +228,7 @@ Ce que tu sais durablement de l'utilisateur (sers-t'en quand c'est utile) :
     )
 }
 
-fn user_prompt(history: &[Turn], text: &str) -> String {
+fn user_prompt(cfg: &Config, history: &[Turn], text: &str) -> String {
     let mut s = String::new();
     let open: Vec<String> = crate::desktop::titles()
         .into_iter()
@@ -243,7 +249,13 @@ fn user_prompt(history: &[Turn], text: &str) -> String {
         }
         s.push('\n');
     }
-    s.push_str(&format!("L'utilisateur dit : {text}\nRéponds en JSON."));
+    let title = match cfg.pick_address() {
+        Some(a) => format!("Cette fois, appelle-le « {a} », une seule fois, là où c'est naturel."),
+        None => "Cette fois, ne l'appelle par aucun titre ni nom.".into(),
+    };
+    s.push_str(&format!(
+        "L'utilisateur dit : {text}\n{title}\nRéponds en JSON."
+    ));
     s
 }
 
@@ -265,7 +277,7 @@ pub fn parse(text: &str) -> Reply {
 
 pub fn ask(cfg: &Config, projects: &[String], history: &[Turn], text: &str) -> Result<Reply> {
     let system = system_prompt(projects);
-    let prompt = user_prompt(history, text);
+    let prompt = user_prompt(cfg, history, text);
     let (name, p) = cfg.provider().ok_or_else(|| {
         anyhow!(Spoken(format!(
             "Je ne connais pas l'IA {}. Vérifiez la configuration.",
@@ -302,7 +314,7 @@ fn ask_openai_compatible(
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let mut body = serde_json::json!({
         "model": model,
-        "temperature": 0.3,
+        "temperature": 0.6,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": prompt}

@@ -1,11 +1,13 @@
 //! Ouro's voice, by order of preference set in config (`voice_engine`):
 //!
-//! - **edge**: Microsoft's neural voices (Rémy, Vivienne…) — the most human,
-//!   free, over the Internet, through a small Python helper (edge-tts).
+//! - **pocket**: Estelle, Kyutai's Pocket TTS — a small speech model run on
+//!   this PC's processor, offline, in `%USERPROFILE%\.ouro\pocket`.
+//! - **edge**: Microsoft's neural voices (Rémy, Vivienne…), free, over the
+//!   Internet, through a small Python helper (edge-tts).
 //! - **piper**: a neural French voice offline, in `%USERPROFILE%\.ouro\piper`.
 //! - **windows**: the system voice named in config ("Paul").
 //!
-//! Each one falls back to the next if it fails (no Internet → Piper → Paul).
+//! Each one falls back to the next if it fails (Estelle → Microsoft → Piper → Paul).
 //! The helpers stay running, and answers are cut into sentences: the first
 //! one plays while the next ones are being made. Speaking is synchronous:
 //! `say` returns once everything has been played, so the ears can be muted
@@ -36,6 +38,7 @@ const SCRIPT: &str = include_str!("../voix/ouro_voix.py");
 
 #[derive(Clone)]
 enum Spec {
+    Pocket,
     Edge { voice: String, rate: f64 },
     Piper { model: PathBuf, rate: f64 },
 }
@@ -43,6 +46,7 @@ enum Spec {
 impl Spec {
     fn label(&self) -> String {
         match self {
+            Spec::Pocket => "Pocket TTS estelle".into(),
             Spec::Edge { voice, .. } => format!("Microsoft {voice}"),
             Spec::Piper { model, .. } => format!(
                 "Piper {}",
@@ -63,11 +67,119 @@ pub struct Voice {
     engines: Vec<Engine>,
 }
 
-/// A helper process: one sentence per line in, one audio file path per line out.
+/// A helper process: sentences in, one audio file per sentence out, in order.
 struct Helper {
     child: Child,
-    stdin: ChildStdin,
-    out: BufReader<ChildStdout>,
+    link: Link,
+}
+
+enum Link {
+    /// One sentence per line on stdin, one file path per line on stdout.
+    Pipe {
+        stdin: ChildStdin,
+        out: BufReader<ChildStdout>,
+    },
+    /// Pocket TTS: a local web server, called from a thread of its own.
+    Http {
+        ask: mpsc::Sender<String>,
+        files: mpsc::Receiver<Result<PathBuf>>,
+        /// Closing it ends the server, even if Ouro is killed.
+        _job: Job,
+    },
+}
+
+pub fn pocket_dir() -> PathBuf {
+    crate::config::home().join("pocket")
+}
+
+/// Is Pocket TTS installed, with its French model and voice?
+pub fn pocket_available() -> bool {
+    [
+        "pocket-tts.exe",
+        "french.yaml",
+        "model.safetensors",
+        "tokenizer.json",
+        "estelle.safetensors",
+    ]
+    .iter()
+    .all(|f| pocket_dir().join(f).exists())
+}
+
+/// A Windows job that ends its processes when it is closed.
+struct Job(windows::Win32::Foundation::HANDLE);
+
+unsafe impl Send for Job {}
+
+impl Job {
+    fn holding(child: &Child) -> Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::*;
+        unsafe {
+            let job = Job(CreateJobObjectW(None, None)?);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of_val(&info) as u32,
+            )?;
+            AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))?;
+            Ok(job)
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Pocket TTS streams its wav, so the sizes in the header are made up: put
+/// the real ones, or Windows may refuse to play it.
+fn fix_wav(wav: &mut [u8]) -> Result<()> {
+    if wav.len() <= 44 || &wav[..4] != b"RIFF" || &wav[36..40] != b"data" {
+        return Err(anyhow!("son illisible"));
+    }
+    let len = wav.len() as u32;
+    wav[4..8].copy_from_slice(&(len - 8).to_le_bytes());
+    wav[40..44].copy_from_slice(&(len - 44).to_le_bytes());
+    Ok(())
+}
+
+/// Ask the Pocket TTS server for one sentence, waiting for it to be up.
+fn pocket_sentence(port: u16, text: &str, file: &Path) -> Result<()> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let start = Instant::now();
+    while std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err() {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(anyhow!("Pocket TTS ne démarre pas"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let edge = format!("ouro{:032x}", rand::random::<u128>());
+    let body = format!(
+        "--{edge}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n{text}\r\n--{edge}--\r\n"
+    );
+    let mut wav = Vec::new();
+    ureq::post(&format!("http://127.0.0.1:{port}/tts"))
+        .timeout(Duration::from_secs(60))
+        .set(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={edge}"),
+        )
+        .send_string(&body)?
+        .into_reader()
+        .read_to_end(&mut wav)?;
+    fix_wav(&mut wav)?;
+    std::fs::write(file, wav)?;
+    Ok(())
 }
 
 pub fn piper_dir() -> PathBuf {
@@ -136,8 +248,59 @@ pub fn piper_model(name: &str) -> Option<PathBuf> {
 }
 
 impl Helper {
+    /// Pocket TTS loads in 2 to 3 seconds: this returns at once, and the
+    /// first sentence waits for it.
+    fn start_pocket() -> Result<Self> {
+        let dir = pocket_dir();
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp)?;
+        if let Ok(rd) = std::fs::read_dir(&tmp) {
+            rd.flatten().for_each(|e| {
+                let _ = std::fs::remove_file(e.path());
+            });
+        }
+        // A free port, given back just before the server takes it.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let child = Command::new(dir.join("pocket-tts.exe"))
+            .args(["serve", "--quantize", "--host", "127.0.0.1", "--port"])
+            .arg(port.to_string())
+            .arg("--config")
+            .arg(dir.join("french.yaml"))
+            .arg("--default-voice")
+            .arg(dir.join("estelle.safetensors"))
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags_hidden()
+            .spawn()?;
+        let job = Job::holding(&child)?;
+        let (ask, asked) = mpsc::channel::<String>();
+        let (done, files) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (i, text) in asked.iter().enumerate() {
+                let file = tmp.join(format!("{port}-{i}.wav"));
+                let r = pocket_sentence(port, &text, &file).map(|_| file);
+                if done.send(r).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            link: Link::Http {
+                ask,
+                files,
+                _job: job,
+            },
+        })
+    }
+
     fn start(spec: &Spec) -> Result<Self> {
         let mut cmd = match spec {
+            Spec::Pocket => return Self::start_pocket(),
             Spec::Piper { model, rate } => {
                 let out_dir = piper_dir().join("tmp");
                 std::fs::create_dir_all(&out_dir)?;
@@ -205,24 +368,50 @@ impl Helper {
                 return Err(anyhow!("la voix Microsoft ne démarre pas"));
             }
         }
-        Ok(Self { child, stdin, out })
+        Ok(Self {
+            child,
+            link: Link::Pipe { stdin, out },
+        })
     }
 
     /// Queue sentences; the helper works through them in order.
     fn send(&mut self, sentences: &[String]) -> Result<()> {
-        for s in sentences {
-            self.stdin
-                .write_all(s.replace(['\n', '\r'], " ").as_bytes())?;
-            self.stdin.write_all(b"\n")?;
+        let lines = sentences.iter().map(|s| s.replace(['\n', '\r'], " "));
+        match &mut self.link {
+            Link::Pipe { stdin, .. } => {
+                for s in lines {
+                    stdin.write_all(s.as_bytes())?;
+                    stdin.write_all(b"\n")?;
+                }
+                stdin.flush()?;
+            }
+            Link::Http { ask, .. } => {
+                for s in lines {
+                    ask.send(s)?;
+                }
+            }
         }
-        self.stdin.flush()?;
         Ok(())
     }
 
     /// The audio file of the next sentence.
     fn next_file(&mut self) -> Result<PathBuf> {
+        let out = match &mut self.link {
+            Link::Pipe { out, .. } => out,
+            Link::Http { files, .. } => loop {
+                match files.recv_timeout(std::time::Duration::from_millis(200)) {
+                    Ok(f) => return f,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if self.child.try_wait()?.is_some() {
+                            return Err(anyhow!("Pocket TTS s'est arrêté"));
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            },
+        };
         let mut line = String::new();
-        if self.out.read_line(&mut line)? == 0 {
+        if out.read_line(&mut line)? == 0 {
             return Err(anyhow!("la voix s'est arrêtée"));
         }
         let line = line.trim();
@@ -269,7 +458,10 @@ impl Voice {
         };
         let engine = cfg.voice_engine.to_lowercase();
         let mut specs = Vec::new();
-        if engine == "edge" && edge_available() {
+        if engine == "pocket" && pocket_available() {
+            specs.push(Spec::Pocket);
+        }
+        if (engine == "edge" || engine == "pocket") && edge_available() {
             let voice = edge_voice(&cfg.edge_voice)
                 .unwrap_or(EDGE_VOICES[0].1)
                 .to_string();
@@ -278,9 +470,8 @@ impl Voice {
                 rate: cfg.speaking_rate,
             });
         }
-        // Piper is the chosen voice, or the fallback of a Microsoft voice
-        // when the Internet is gone.
-        if engine == "piper" || engine == "edge" {
+        // Piper is the chosen voice, or the fallback of the others.
+        if engine != "windows" {
             if let Some(model) = piper_model(&cfg.piper_voice) {
                 specs.push(Spec::Piper {
                     model,
@@ -501,6 +692,18 @@ mod tests {
             "Bonjour , je suis Ouro."
         );
         assert_eq!(clean("Voir https://x.com ici"), "Voir ici");
+    }
+
+    #[test]
+    fn streamed_wav_gets_its_real_size() {
+        let mut w = b"RIFF\xff\xff\xff\x7fWAVEfmt ".to_vec();
+        w.extend([0; 20]);
+        w.extend(b"data\xff\xff\xff\x7f");
+        w.extend([1; 100]);
+        fix_wav(&mut w).unwrap();
+        assert_eq!(w[4..8], 136u32.to_le_bytes());
+        assert_eq!(w[40..44], 100u32.to_le_bytes());
+        assert!(fix_wav(&mut b"erreur".to_vec()).is_err());
     }
 
     #[test]
